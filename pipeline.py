@@ -2,9 +2,7 @@
 x_world Daily Sync Pipeline
 ============================
 Fetches a MySQL-style .sql dump from a URL, parses INSERT statements,
-and inserts rows tagged with today's date into a Supabase (PostgreSQL) table.
-Each daily run stores a full snapshot; same-day re-runs are idempotent
-(DO NOTHING on conflict).
+and inserts rows into a Supabase (PostgreSQL) table named after today's date.
 
 Usage:
     pip install psycopg2-binary requests python-dotenv
@@ -25,7 +23,7 @@ import psycopg2
 from psycopg2.extras import execute_values
 from dotenv import load_dotenv
 
-load_dotenv()  # loads .env into environment variables if present
+load_dotenv()
 
 # ---------------------------------------------------------------------------
 # CONFIG — edit here or set as environment variables
@@ -38,11 +36,6 @@ CONFIG = {
     "db_user":     os.getenv("DB_USER",     "postgres.xxxx"),
     "db_password": os.getenv("DB_PASSWORD", "your-password"),
 }
-
-# ---------------------------------------------------------------------------
-# TABLE DEFINITION
-# ---------------------------------------------------------------------------
-TABLE_NAME = "eu9"
 
 # Exact column names as they appear in the database (order must match the SQL dump)
 COLUMNS = [
@@ -62,10 +55,7 @@ COLUMNS = [
     "City",
     "Harbor",
     "Victory points",
-    "snapshot_date",   # appended in run() — not in the source dump
 ]
-
-CONFLICT_KEYS = ["Village ID", "snapshot_date"]
 
 def q(col: str) -> str:
     """Double-quote a column name for safe use in SQL (handles spaces/mixed case)."""
@@ -112,8 +102,6 @@ def parse_rows(sql_text: str) -> list[tuple]:
 
         raw = match.group(1)
 
-        # Use csv.reader to correctly handle quoted strings with commas inside
-        # quotechar="'" matches MySQL dump format (single-quoted strings)
         parsed = next(csv.reader(io.StringIO(raw), quotechar="'"))
 
         cleaned = []
@@ -126,7 +114,6 @@ def parse_rows(sql_text: str) -> list[tuple]:
             elif val.upper() == "FALSE":
                 cleaned.append(False)
             else:
-                # Strip surrounding single quotes if present
                 if val.startswith("'") and val.endswith("'"):
                     val = val[1:-1]
                 cleaned.append(val)
@@ -138,75 +125,36 @@ def parse_rows(sql_text: str) -> list[tuple]:
 
 
 # ---------------------------------------------------------------------------
-# Step 3: Ensure the table exists (idempotent CREATE TABLE)
+# Step 3: Create the table for today
 # ---------------------------------------------------------------------------
-CREATE_TABLE_SQL = f"""
-CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
-    "ID"             BIGINT      NOT NULL,
-    "X"              BIGINT,
-    "Y"              BIGINT,
-    "Tribe"          BIGINT,
-    "Village ID"     BIGINT      NOT NULL,
-    "Village name"   TEXT,
-    "Player ID"      BIGINT,
-    "Player name"    TEXT,
-    "Alliance ID"    BIGINT,
-    "Alliance Tag"   TEXT,
-    "Population"     BIGINT,
-    "Region"         TEXT,
-    "Capital"        BOOLEAN,
-    "City"           TEXT,
-    "Harbor"         TEXT,
-    "Victory points" TEXT,
-    "snapshot_date"  DATE        NOT NULL DEFAULT CURRENT_DATE,
-    PRIMARY KEY ("Village ID", "snapshot_date")
-);
-"""
-
-def ensure_table(cursor):
-    log.info("Ensuring table exists...")
-    cursor.execute(CREATE_TABLE_SQL)
-
-
-# ---------------------------------------------------------------------------
-# Step 4: Ensure materialized view exists and refresh it
-# ---------------------------------------------------------------------------
-CREATE_MATVIEW_SQL = f"""
-CREATE MATERIALIZED VIEW IF NOT EXISTS eu9_stats AS
-SELECT
-    "Village ID",
-    "Village name",
-    "Player name",
-    "Alliance Tag",
-    "X",
-    "Y",
-    snapshot_date,
-    "Population",
-    LAG("Population") OVER (PARTITION BY "Village ID" ORDER BY snapshot_date) AS pop_prev_day,
-    "Population" - LAG("Population") OVER (PARTITION BY "Village ID" ORDER BY snapshot_date) AS daily_change
-FROM {TABLE_NAME}
-WHERE snapshot_date >= CURRENT_DATE - INTERVAL '14 days';
-"""
-
-def prune_old_snapshots(cursor):
+def create_table(cursor, table_name: str):
+    log.info(f"Creating table {table_name}...")
     cursor.execute(f"""
-        DELETE FROM {TABLE_NAME}
-        WHERE snapshot_date < CURRENT_DATE - INTERVAL '14 days';
+        CREATE TABLE {table_name} (
+            "ID"             BIGINT,
+            "X"              BIGINT,
+            "Y"              BIGINT,
+            "Tribe"          BIGINT,
+            "Village ID"     BIGINT,
+            "Village name"   TEXT,
+            "Player ID"      BIGINT,
+            "Player name"    TEXT,
+            "Alliance ID"    BIGINT,
+            "Alliance Tag"   TEXT,
+            "Population"     BIGINT,
+            "Region"         TEXT,
+            "Capital"        BOOLEAN,
+            "City"           TEXT,
+            "Harbor"         TEXT,
+            "Victory points" TEXT
+        );
     """)
-    log.info(f"Pruned snapshots older than 14 days ({cursor.rowcount} rows deleted)")
-
-def refresh_stats(cursor):
-    log.info("Ensuring eu9_stats materialized view exists...")
-    cursor.execute(CREATE_MATVIEW_SQL)
-    log.info("Refreshing eu9_stats...")
-    cursor.execute("REFRESH MATERIALIZED VIEW eu9_stats;")
-    log.info("eu9_stats refreshed")
 
 
 # ---------------------------------------------------------------------------
-# Step 5: Bulk insert rows (idempotent — same-day re-runs skip duplicates)
+# Step 4: Bulk insert rows
 # ---------------------------------------------------------------------------
-def insert_rows(cursor, rows: list[tuple]):
+def insert_rows(cursor, table_name: str, rows: list[tuple]):
     if not rows:
         log.warning("No rows to insert.")
         return
@@ -214,13 +162,12 @@ def insert_rows(cursor, rows: list[tuple]):
     col_list = ", ".join(q(c) for c in COLUMNS)
 
     sql = f"""
-        INSERT INTO {TABLE_NAME} ({col_list})
-        VALUES %s
-        ON CONFLICT ("Village ID", "snapshot_date") DO NOTHING;
+        INSERT INTO {table_name} ({col_list})
+        VALUES %s;
     """
 
     execute_values(cursor, sql, rows, page_size=1000)
-    log.info(f"Inserted {len(rows):,} rows into {TABLE_NAME} (duplicates skipped)")
+    log.info(f"Inserted {len(rows):,} rows into {table_name}")
 
 
 # ---------------------------------------------------------------------------
@@ -236,10 +183,10 @@ def run():
         log.error("No rows parsed — check the URL or file format.")
         return
 
-    # 3. Tag every row with today's date
+    # 3. Build table name from today's date (e.g. "eu9_2026_03_17")
     today = datetime.date.today()
-    rows = [row + (today,) for row in rows]
-    log.info(f"Snapshot date: {today}")
+    table_name = f"eu9_{today.strftime('%Y_%m_%d')}"
+    log.info(f"Target table: {table_name}")
 
     # 4. Connect to DB
     log.info("Connecting to database...")
@@ -249,17 +196,15 @@ def run():
         dbname=CONFIG["db_name"],
         user=CONFIG["db_user"],
         password=CONFIG["db_password"],
-        sslmode="require",       # Supabase requires SSL
+        sslmode="require",
         connect_timeout=10,
     )
 
     try:
-        with conn:                      # auto-commit or rollback on exception
+        with conn:
             with conn.cursor() as cur:
-                ensure_table(cur)
-                insert_rows(cur, rows)
-                prune_old_snapshots(cur)
-                refresh_stats(cur)
+                create_table(cur, table_name)
+                insert_rows(cur, table_name, rows)
         log.info("Pipeline complete")
     finally:
         conn.close()

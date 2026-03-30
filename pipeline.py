@@ -184,7 +184,7 @@ def run():
         return
 
     # 3. Build table name from today's date (e.g. "eu9_2026_03_17")
-    today = datetime.date.today()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     table_name = f"eu9_{today.strftime('%Y_%m_%d')}"
     log.info(f"Target table: {table_name}")
 

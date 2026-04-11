@@ -18,6 +18,7 @@ import csv
 import io
 import logging
 import datetime
+from zoneinfo import ZoneInfo
 import requests
 import psycopg2
 from psycopg2.extras import execute_values
@@ -184,7 +185,7 @@ def run():
         return
 
     # 3. Build table name from today's date (e.g. "eu9_2026_03_17")
-    today = datetime.datetime.now(datetime.timezone.utc).date()
+    today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
     table_name = f"eu9_{today.strftime('%Y_%m_%d')}"
     log.info(f"Target table: {table_name}")
 

@@ -1,7 +1,7 @@
 name: Daily Travian Sync
 on:
   schedule:
-    - cron: '15 0 * * *'  # 00:15 UTC daily
+    - cron: '5 1 * * *'  # 01:05 UTC daily
   workflow_dispatch:       # allow manual runs from the Actions tab
 
 jobs:

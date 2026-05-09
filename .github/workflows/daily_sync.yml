@@ -5,10 +5,23 @@ on:
   workflow_dispatch:       # allow manual runs from the Actions tab
 
 jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: set-matrix
+        run: echo "matrix=$(jq -c . worlds.json)" >> $GITHUB_OUTPUT
+
   sync:
+    needs: setup
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: parser
+    strategy:
+      matrix:
+        include: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,7 +30,8 @@ jobs:
       - run: pip install psycopg2-binary requests python-dotenv
       - run: python pipeline.py
         env:
-          SQL_URL:     ${{ secrets.SQL_URL }}
+          GAME_WORLD: ${{ matrix.name }}
+          SQL_URL:    ${{ matrix.url }}
           DB_HOST:     ${{ secrets.DB_HOST }}
           DB_PORT:     ${{ secrets.DB_PORT }}
           DB_NAME:     ${{ secrets.DB_NAME }}

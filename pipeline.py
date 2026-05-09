@@ -185,8 +185,9 @@ def run():
         return
 
     # 3. Build table name from today's date (e.g. "eu9_2026_03_17")
+    game_world = os.getenv("GAME_WORLD", "eu9")
     today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
-    table_name = f"eu9_{today.strftime('%Y_%m_%d')}"
+    table_name = f"{game_world}_{today.strftime('%Y_%m_%d')}"
     log.info(f"Target table: {table_name}")
 
     # 4. Connect to DB

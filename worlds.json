@@ -1,4 +1,6 @@
 [
-  { "name": "eu9", "url": "https://ts9.x1.europe.travian.com/map.sql" },
-  { "name": "am6", "url": "https://ts6.x1.america.travian.com/map.sql" }
+  {
+    "name": "eu9",
+    "url": "https://ts9.x1.europe.travian.com/map.sql"
+  }
 ]

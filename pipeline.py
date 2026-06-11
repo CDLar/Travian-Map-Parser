@@ -2,14 +2,14 @@
 x_world Daily Sync Pipeline
 ============================
 Fetches a MySQL-style .sql dump from a URL, parses INSERT statements,
-and inserts rows into a Supabase (PostgreSQL) table named after today's date.
+and upserts rows into village_latest and village_population_history tables.
 
 Usage:
     pip install psycopg2-binary requests python-dotenv
     python pipeline.py
 
-Environment variables (set these or fill in the CONFIG block below):
-    DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, SQL_URL
+Environment variables:
+    DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, SQL_URL, GAME_WORLD
 """
 
 import os
@@ -38,29 +38,10 @@ CONFIG = {
     "db_password": os.getenv("DB_PASSWORD", "your-password"),
 }
 
-# Exact column names as they appear in the database (order must match the SQL dump)
-COLUMNS = [
-    "ID",
-    "X",
-    "Y",
-    "Tribe",
-    "Village ID",
-    "Village name",
-    "Player ID",
-    "Player name",
-    "Alliance ID",
-    "Alliance Tag",
-    "Population",
-    "Region",
-    "Capital",
-    "City",
-    "Harbor",
-    "Victory points",
-]
-
-def q(col: str) -> str:
-    """Double-quote a column name for safe use in SQL (handles spaces/mixed case)."""
-    return f'"{col}"'
+# Tuple index map for parsed rows (matches SQL dump column order):
+# 0=ID, 1=X, 2=Y, 3=Tribe, 4=Village ID, 5=Village name,
+# 6=Player ID, 7=Player name, 8=Alliance ID, 9=Alliance Tag,
+# 10=Population, 11=Region, 12=Capital, 13=City, 14=Harbor, 15=Victory points
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -102,7 +83,6 @@ def parse_rows(sql_text: str) -> list[tuple]:
             continue
 
         raw = match.group(1)
-
         parsed = next(csv.reader(io.StringIO(raw), quotechar="'"))
 
         cleaned = []
@@ -126,57 +106,61 @@ def parse_rows(sql_text: str) -> list[tuple]:
 
 
 # ---------------------------------------------------------------------------
-# Step 3: Create the table for today
+# Step 3: Upsert into village_latest
 # ---------------------------------------------------------------------------
-def table_exists(cursor, table_name: str) -> bool:
-    cursor.execute(
-        "SELECT 1 FROM information_schema.tables WHERE table_name = %s",
-        (table_name,),
-    )
-    return cursor.fetchone() is not None
-
-
-def create_table(cursor, table_name: str):
-    log.info(f"Creating table {table_name}...")
-    cursor.execute(f"""
-        CREATE TABLE {table_name} (
-            "ID"             BIGINT,
-            "X"              BIGINT,
-            "Y"              BIGINT,
-            "Tribe"          BIGINT,
-            "Village ID"     BIGINT,
-            "Village name"   TEXT,
-            "Player ID"      BIGINT,
-            "Player name"    TEXT,
-            "Alliance ID"    BIGINT,
-            "Alliance Tag"   TEXT,
-            "Population"     BIGINT,
-            "Region"         TEXT,
-            "Capital"        BOOLEAN,
-            "City"           TEXT,
-            "Harbor"         TEXT,
-            "Victory points" TEXT
-        );
-    """)
-
-
-# ---------------------------------------------------------------------------
-# Step 4: Bulk insert rows
-# ---------------------------------------------------------------------------
-def insert_rows(cursor, table_name: str, rows: list[tuple]):
-    if not rows:
-        log.warning("No rows to insert.")
-        return
-
-    col_list = ", ".join(q(c) for c in COLUMNS)
-
-    sql = f"""
-        INSERT INTO {table_name} ({col_list})
-        VALUES %s;
+def upsert_village_latest(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
+    insert_rows = [
+        (game_world, r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], today)
+        for r in rows
+    ]
+    sql = """
+        INSERT INTO village_latest (
+            server, village_id, x, y, tribe, village_name, player_id, player_name,
+            alliance_id, alliance_tag, population, region, is_capital, snapshot_date
+        )
+        VALUES %s
+        ON CONFLICT (server, village_id) DO UPDATE SET
+            x             = EXCLUDED.x,
+            y             = EXCLUDED.y,
+            tribe         = EXCLUDED.tribe,
+            village_name  = EXCLUDED.village_name,
+            player_id     = EXCLUDED.player_id,
+            player_name   = EXCLUDED.player_name,
+            alliance_id   = EXCLUDED.alliance_id,
+            alliance_tag  = EXCLUDED.alliance_tag,
+            population    = EXCLUDED.population,
+            region        = EXCLUDED.region,
+            is_capital    = EXCLUDED.is_capital,
+            snapshot_date = EXCLUDED.snapshot_date
     """
+    execute_values(cursor, sql, insert_rows, page_size=1000)
+    log.info(f"Upserted {len(insert_rows):,} rows into village_latest for {game_world}")
 
-    execute_values(cursor, sql, rows, page_size=1000)
-    log.info(f"Inserted {len(rows):,} rows into {table_name}")
+
+# ---------------------------------------------------------------------------
+# Step 4: Insert population snapshot into history
+# ---------------------------------------------------------------------------
+def insert_population_history(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
+    history_rows = [(game_world, today, r[4], r[10]) for r in rows]
+    sql = """
+        INSERT INTO village_population_history (server, snapshot_date, village_id, population)
+        VALUES %s
+        ON CONFLICT DO NOTHING
+    """
+    execute_values(cursor, sql, history_rows, page_size=1000)
+    log.info(f"Inserted {len(history_rows):,} rows into village_population_history for {game_world}")
+
+
+# ---------------------------------------------------------------------------
+# Step 5: Prune old history
+# ---------------------------------------------------------------------------
+def prune_old_history(cursor, game_world: str, today: datetime.date, retain_days: int = 14):
+    cutoff = today - datetime.timedelta(days=retain_days)
+    cursor.execute(
+        "DELETE FROM village_population_history WHERE server = %s AND snapshot_date < %s",
+        (game_world, cutoff),
+    )
+    log.info(f"Pruned history rows before {cutoff} for {game_world} (rowcount={cursor.rowcount})")
 
 
 # ---------------------------------------------------------------------------
@@ -192,11 +176,10 @@ def run():
         log.error("No rows parsed — check the URL or file format.")
         return
 
-    # 3. Build table name from today's date (e.g. "eu9_2026_03_17")
+    # 3. Resolve server and date
     game_world = os.getenv("GAME_WORLD", "eu9")
     today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
-    table_name = f"{game_world}_{today.strftime('%Y_%m_%d')}"
-    log.info(f"Target table: {table_name}")
+    log.info(f"Server: {game_world}, Date: {today}")
 
     # 4. Connect to DB
     log.info("Connecting to database...")
@@ -213,11 +196,9 @@ def run():
     try:
         with conn:
             with conn.cursor() as cur:
-                if table_exists(cur, table_name):
-                    log.info(f"Table {table_name} already exists — snapshot already captured today, skipping.")
-                    return
-                create_table(cur, table_name)
-                insert_rows(cur, table_name, rows)
+                upsert_village_latest(cur, game_world, today, rows)
+                insert_population_history(cur, game_world, today, rows)
+                prune_old_history(cur, game_world, today)
         log.info("Pipeline complete")
     finally:
         conn.close()

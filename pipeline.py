@@ -128,6 +128,14 @@ def parse_rows(sql_text: str) -> list[tuple]:
 # ---------------------------------------------------------------------------
 # Step 3: Create the table for today
 # ---------------------------------------------------------------------------
+def table_exists(cursor, table_name: str) -> bool:
+    cursor.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_name = %s",
+        (table_name,),
+    )
+    return cursor.fetchone() is not None
+
+
 def create_table(cursor, table_name: str):
     log.info(f"Creating table {table_name}...")
     cursor.execute(f"""
@@ -205,6 +213,9 @@ def run():
     try:
         with conn:
             with conn.cursor() as cur:
+                if table_exists(cur, table_name):
+                    log.info(f"Table {table_name} already exists — snapshot already captured today, skipping.")
+                    return
                 create_table(cur, table_name)
                 insert_rows(cur, table_name, rows)
         log.info("Pipeline complete")

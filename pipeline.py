@@ -21,6 +21,7 @@ import datetime
 from zoneinfo import ZoneInfo
 import requests
 import psycopg2
+from psycopg2 import sql
 from psycopg2.extras import execute_values
 from dotenv import load_dotenv
 
@@ -106,20 +107,120 @@ def parse_rows(sql_text: str) -> list[tuple]:
 
 
 # ---------------------------------------------------------------------------
-# Step 3: Upsert into village_latest
+# Step 3: Ensure tables exist
+# ---------------------------------------------------------------------------
+def create_tables_if_not_exist(cursor, game_world: str):
+    latest_table  = f"village_latest_{game_world}"
+    history_table = f"village_population_history_{game_world}"
+    cursor.execute(sql.SQL("""
+        CREATE TABLE IF NOT EXISTS {} (
+            village_id    TEXT    NOT NULL PRIMARY KEY,
+            x             INTEGER,
+            y             INTEGER,
+            tribe         INTEGER,
+            village_name  TEXT,
+            player_id     TEXT,
+            player_name   TEXT,
+            alliance_id   TEXT,
+            alliance_tag  TEXT,
+            population    INTEGER,
+            region        TEXT,
+            is_capital    BOOLEAN,
+            snapshot_date DATE
+        )
+    """).format(sql.Identifier(latest_table)))
+    cursor.execute(sql.SQL("""
+        CREATE TABLE IF NOT EXISTS {} (
+            snapshot_date DATE NOT NULL,
+            village_id    TEXT NOT NULL,
+            population    INTEGER,
+            PRIMARY KEY (snapshot_date, village_id)
+        )
+    """).format(sql.Identifier(history_table)))
+    changes_table = f"village_ownership_changes_{game_world}"
+    cursor.execute(sql.SQL("""
+        CREATE TABLE IF NOT EXISTS {} (
+            change_date      DATE NOT NULL,
+            village_id       TEXT NOT NULL,
+            village_name     TEXT,
+            x                INTEGER,
+            y                INTEGER,
+            old_player_id    TEXT,
+            old_player_name  TEXT,
+            new_player_id    TEXT,
+            new_player_name  TEXT,
+            old_alliance_tag TEXT,
+            new_alliance_tag TEXT,
+            PRIMARY KEY (change_date, village_id)
+        )
+    """).format(sql.Identifier(changes_table)))
+    log.info(f"Tables verified/created for {game_world}")
+
+
+# ---------------------------------------------------------------------------
+# Step 4: Detect and record ownership changes
+# ---------------------------------------------------------------------------
+NATAR_PLAYER_ID = "1"
+
+def detect_and_insert_ownership_changes(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
+    latest_table  = f"village_latest_{game_world}"
+    changes_table = f"village_ownership_changes_{game_world}"
+
+    cursor.execute(
+        sql.SQL("SELECT village_id, player_id, player_name, alliance_tag FROM {}").format(
+            sql.Identifier(latest_table)
+        )
+    )
+    current = {row[0]: (row[1], row[2], row[3]) for row in cursor.fetchall()}
+
+    change_rows = []
+    for r in rows:
+        village_id  = r[4]
+        new_player  = r[6]
+        if new_player == NATAR_PLAYER_ID or village_id not in current:
+            continue
+        old_player, old_name, old_tag = current[village_id]
+        if old_player == NATAR_PLAYER_ID or old_player == new_player:
+            continue
+        change_rows.append((
+            today, village_id, r[5], r[1], r[2],
+            old_player, old_name,
+            new_player, r[7],
+            old_tag, r[9],
+        ))
+
+    if change_rows:
+        stmt = sql.SQL("""
+            INSERT INTO {} (
+                change_date, village_id, village_name, x, y,
+                old_player_id, old_player_name,
+                new_player_id, new_player_name,
+                old_alliance_tag, new_alliance_tag
+            )
+            VALUES %s
+            ON CONFLICT DO NOTHING
+        """).format(sql.Identifier(changes_table))
+        execute_values(cursor, stmt, change_rows, page_size=1000)
+
+    log.info(f"Recorded {len(change_rows)} ownership change(s) for {game_world}")
+
+
+# ---------------------------------------------------------------------------
+# Step 5: Upsert into village_latest
 # ---------------------------------------------------------------------------
 def upsert_village_latest(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
+    table = f"village_latest_{game_world}"
     insert_rows = [
-        (game_world, r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], today)
+        (r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], today)
         for r in rows
     ]
-    sql = """
-        INSERT INTO village_latest (
-            server, village_id, x, y, tribe, village_name, player_id, player_name,
+    stmt = sql.SQL("""
+        INSERT INTO {} (
+            village_id, x, y, tribe, village_name, player_id, player_name,
             alliance_id, alliance_tag, population, region, is_capital, snapshot_date
         )
         VALUES %s
-        ON CONFLICT (server, village_id) DO UPDATE SET
+        ON CONFLICT (village_id) DO UPDATE SET
             x             = EXCLUDED.x,
             y             = EXCLUDED.y,
             tribe         = EXCLUDED.tribe,
@@ -132,33 +233,35 @@ def upsert_village_latest(cursor, game_world: str, today: datetime.date, rows: l
             region        = EXCLUDED.region,
             is_capital    = EXCLUDED.is_capital,
             snapshot_date = EXCLUDED.snapshot_date
-    """
-    execute_values(cursor, sql, insert_rows, page_size=1000)
-    log.info(f"Upserted {len(insert_rows):,} rows into village_latest for {game_world}")
+    """).format(sql.Identifier(table))
+    execute_values(cursor, stmt, insert_rows, page_size=1000)
+    log.info(f"Upserted {len(insert_rows):,} rows into {table}")
 
 
 # ---------------------------------------------------------------------------
-# Step 4: Insert population snapshot into history
+# Step 6: Insert population snapshot into history
 # ---------------------------------------------------------------------------
 def insert_population_history(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
-    history_rows = [(game_world, today, r[4], r[10]) for r in rows]
-    sql = """
-        INSERT INTO village_population_history (server, snapshot_date, village_id, population)
+    table = f"village_population_history_{game_world}"
+    history_rows = [(today, r[4], r[10]) for r in rows]
+    stmt = sql.SQL("""
+        INSERT INTO {} (snapshot_date, village_id, population)
         VALUES %s
         ON CONFLICT DO NOTHING
-    """
-    execute_values(cursor, sql, history_rows, page_size=1000)
-    log.info(f"Inserted {len(history_rows):,} rows into village_population_history for {game_world}")
+    """).format(sql.Identifier(table))
+    execute_values(cursor, stmt, history_rows, page_size=1000)
+    log.info(f"Inserted {len(history_rows):,} rows into {table}")
 
 
 # ---------------------------------------------------------------------------
-# Step 5: Prune old history
+# Step 7: Prune old history
 # ---------------------------------------------------------------------------
 def prune_old_history(cursor, game_world: str, today: datetime.date, retain_days: int = 14):
+    table = f"village_population_history_{game_world}"
     cutoff = today - datetime.timedelta(days=retain_days)
     cursor.execute(
-        "DELETE FROM village_population_history WHERE server = %s AND snapshot_date < %s",
-        (game_world, cutoff),
+        sql.SQL("DELETE FROM {} WHERE snapshot_date < %s").format(sql.Identifier(table)),
+        (cutoff,),
     )
     log.info(f"Pruned history rows before {cutoff} for {game_world} (rowcount={cursor.rowcount})")
 
@@ -196,6 +299,8 @@ def run():
     try:
         with conn:
             with conn.cursor() as cur:
+                create_tables_if_not_exist(cur, game_world)
+                detect_and_insert_ownership_changes(cur, game_world, today, rows)
                 upsert_village_latest(cur, game_world, today, rows)
                 insert_population_history(cur, game_world, today, rows)
                 prune_old_history(cur, game_world, today)

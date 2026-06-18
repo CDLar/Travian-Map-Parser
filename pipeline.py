@@ -137,6 +137,24 @@ def create_tables_if_not_exist(cursor, game_world: str):
             PRIMARY KEY (snapshot_date, village_id)
         )
     """).format(sql.Identifier(history_table)))
+    deltas_view = f"village_population_deltas_{game_world}"
+    cursor.execute(sql.SQL("""
+        CREATE MATERIALIZED VIEW IF NOT EXISTS {} AS
+        SELECT
+            snapshot_date,
+            village_id,
+            population,
+            population - LAG(population) OVER (
+                PARTITION BY village_id ORDER BY snapshot_date
+            ) AS delta
+        FROM {}
+    """).format(sql.Identifier(deltas_view), sql.Identifier(history_table)))
+    cursor.execute(sql.SQL("""
+        CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} (snapshot_date, village_id)
+    """).format(
+        sql.Identifier(f"{deltas_view}_pk"),
+        sql.Identifier(deltas_view),
+    ))
     changes_table = f"village_ownership_changes_{game_world}"
     cursor.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
@@ -254,9 +272,20 @@ def insert_population_history(cursor, game_world: str, today: datetime.date, row
 
 
 # ---------------------------------------------------------------------------
-# Step 7: Prune old history
+# Step 7: Refresh population deltas materialized view
 # ---------------------------------------------------------------------------
-def prune_old_history(cursor, game_world: str, today: datetime.date, retain_days: int = 14):
+def refresh_population_deltas(cursor, game_world: str):
+    view = f"village_population_deltas_{game_world}"
+    cursor.execute(
+        sql.SQL("REFRESH MATERIALIZED VIEW CONCURRENTLY {}").format(sql.Identifier(view))
+    )
+    log.info(f"Refreshed {view}")
+
+
+# ---------------------------------------------------------------------------
+# Step 8: Prune old history
+# ---------------------------------------------------------------------------
+def prune_old_history(cursor, game_world: str, today: datetime.date, retain_days: int = 7):
     table = f"village_population_history_{game_world}"
     cutoff = today - datetime.timedelta(days=retain_days)
     cursor.execute(
@@ -303,6 +332,7 @@ def run():
                 detect_and_insert_ownership_changes(cur, game_world, today, rows)
                 upsert_village_latest(cur, game_world, today, rows)
                 insert_population_history(cur, game_world, today, rows)
+                refresh_population_deltas(cur, game_world)
                 prune_old_history(cur, game_world, today)
         log.info("Pipeline complete")
     finally:

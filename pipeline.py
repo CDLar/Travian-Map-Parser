@@ -2,7 +2,7 @@
 x_world Daily Sync Pipeline
 ============================
 Fetches a MySQL-style .sql dump from a URL, parses INSERT statements,
-and upserts rows into village_latest and village_population_history tables.
+and upserts rows into village_latest, village_population_history, and village_ownership_changes tables.
 
 Usage:
     pip install psycopg2-binary requests python-dotenv
@@ -137,24 +137,6 @@ def create_tables_if_not_exist(cursor, game_world: str):
             PRIMARY KEY (snapshot_date, village_id)
         )
     """).format(sql.Identifier(history_table)))
-    deltas_view = f"village_population_deltas_{game_world}"
-    cursor.execute(sql.SQL("""
-        CREATE MATERIALIZED VIEW IF NOT EXISTS {} AS
-        SELECT
-            snapshot_date,
-            village_id,
-            population,
-            population - LAG(population) OVER (
-                PARTITION BY village_id ORDER BY snapshot_date
-            ) AS delta
-        FROM {}
-    """).format(sql.Identifier(deltas_view), sql.Identifier(history_table)))
-    cursor.execute(sql.SQL("""
-        CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} (snapshot_date, village_id)
-    """).format(
-        sql.Identifier(f"{deltas_view}_pk"),
-        sql.Identifier(deltas_view),
-    ))
     changes_table = f"village_ownership_changes_{game_world}"
     cursor.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
@@ -172,6 +154,23 @@ def create_tables_if_not_exist(cursor, game_world: str):
             PRIMARY KEY (change_date, village_id)
         )
     """).format(sql.Identifier(changes_table)))
+    inactive_table = f"village_inactive_{game_world}"
+    cursor.execute(sql.SQL("""
+        CREATE TABLE IF NOT EXISTS {} (
+            village_id        TEXT    NOT NULL PRIMARY KEY,
+            x                 INTEGER,
+            y                 INTEGER,
+            tribe             INTEGER,
+            village_name      TEXT,
+            player_id         TEXT,
+            player_name       TEXT,
+            alliance_id       TEXT,
+            alliance_tag      TEXT,
+            population        INTEGER,
+            is_capital        BOOLEAN,
+            days_since_growth INTEGER NOT NULL DEFAULT 0
+        )
+    """).format(sql.Identifier(inactive_table)))
     log.info(f"Tables verified/created for {game_world}")
 
 
@@ -272,14 +271,47 @@ def insert_population_history(cursor, game_world: str, today: datetime.date, row
 
 
 # ---------------------------------------------------------------------------
-# Step 7: Refresh population deltas materialized view
+# Step 7: Upsert village_inactive with persistent days_since_growth counter
 # ---------------------------------------------------------------------------
-def refresh_population_deltas(cursor, game_world: str):
-    view = f"village_population_deltas_{game_world}"
+def upsert_village_inactive(cursor, game_world: str, rows: list[tuple]):
+    table = f"village_inactive_{game_world}"
+
+    insert_rows = [
+        (r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[12], 0)
+        for r in rows
+    ]
+
+    stmt = sql.SQL("""
+        INSERT INTO {table} (
+            village_id, x, y, tribe, village_name, player_id, player_name,
+            alliance_id, alliance_tag, population, is_capital, days_since_growth
+        )
+        VALUES %s
+        ON CONFLICT (village_id) DO UPDATE SET
+            x                 = EXCLUDED.x,
+            y                 = EXCLUDED.y,
+            tribe             = EXCLUDED.tribe,
+            village_name      = EXCLUDED.village_name,
+            player_id         = EXCLUDED.player_id,
+            player_name       = EXCLUDED.player_name,
+            alliance_id       = EXCLUDED.alliance_id,
+            alliance_tag      = EXCLUDED.alliance_tag,
+            population        = EXCLUDED.population,
+            is_capital        = EXCLUDED.is_capital,
+            days_since_growth = CASE
+                WHEN EXCLUDED.player_id != {table}.player_id THEN 0
+                WHEN EXCLUDED.population > {table}.population THEN 0
+                ELSE {table}.days_since_growth + 1
+            END
+    """).format(table=sql.Identifier(table))
+    execute_values(cursor, stmt, insert_rows, page_size=1000)
+
+    today_ids = [r[4] for r in rows]
     cursor.execute(
-        sql.SQL("REFRESH MATERIALIZED VIEW CONCURRENTLY {}").format(sql.Identifier(view))
+        sql.SQL("DELETE FROM {} WHERE village_id != ALL(%s)").format(sql.Identifier(table)),
+        (today_ids,)
     )
-    log.info(f"Refreshed {view}")
+    log.info(f"Upserted {len(insert_rows):,} rows into {table}, removed {cursor.rowcount} departed villages")
 
 
 # ---------------------------------------------------------------------------
@@ -332,7 +364,7 @@ def run():
                 detect_and_insert_ownership_changes(cur, game_world, today, rows)
                 upsert_village_latest(cur, game_world, today, rows)
                 insert_population_history(cur, game_world, today, rows)
-                refresh_population_deltas(cur, game_world)
+                upsert_village_inactive(cur, game_world, rows)
                 prune_old_history(cur, game_world, today)
         log.info("Pipeline complete")
     finally:

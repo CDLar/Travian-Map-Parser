@@ -2,7 +2,7 @@
 x_world Daily Sync Pipeline
 ============================
 Fetches a MySQL-style .sql dump from a URL, parses INSERT statements,
-and upserts rows into village_latest, village_population_history, and village_ownership_changes tables.
+and upserts rows into village_latest, village_ownership_changes, and village_inactive tables.
 
 Usage:
     pip install psycopg2-binary requests python-dotenv
@@ -111,7 +111,6 @@ def parse_rows(sql_text: str) -> list[tuple]:
 # ---------------------------------------------------------------------------
 def create_tables_if_not_exist(cursor, game_world: str):
     latest_table  = f"village_latest_{game_world}"
-    history_table = f"village_population_history_{game_world}"
     cursor.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
             village_id    TEXT    NOT NULL PRIMARY KEY,
@@ -129,14 +128,6 @@ def create_tables_if_not_exist(cursor, game_world: str):
             snapshot_date DATE
         )
     """).format(sql.Identifier(latest_table)))
-    cursor.execute(sql.SQL("""
-        CREATE TABLE IF NOT EXISTS {} (
-            snapshot_date DATE NOT NULL,
-            village_id    TEXT NOT NULL,
-            population    INTEGER,
-            PRIMARY KEY (snapshot_date, village_id)
-        )
-    """).format(sql.Identifier(history_table)))
     changes_table = f"village_ownership_changes_{game_world}"
     cursor.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
@@ -256,22 +247,7 @@ def upsert_village_latest(cursor, game_world: str, today: datetime.date, rows: l
 
 
 # ---------------------------------------------------------------------------
-# Step 6: Insert population snapshot into history
-# ---------------------------------------------------------------------------
-def insert_population_history(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
-    table = f"village_population_history_{game_world}"
-    history_rows = [(today, r[4], r[10]) for r in rows]
-    stmt = sql.SQL("""
-        INSERT INTO {} (snapshot_date, village_id, population)
-        VALUES %s
-        ON CONFLICT DO NOTHING
-    """).format(sql.Identifier(table))
-    execute_values(cursor, stmt, history_rows, page_size=1000)
-    log.info(f"Inserted {len(history_rows):,} rows into {table}")
-
-
-# ---------------------------------------------------------------------------
-# Step 7: Upsert village_inactive with persistent days_since_growth counter
+# Step 6: Upsert village_inactive with persistent days_since_growth counter
 # ---------------------------------------------------------------------------
 def upsert_village_inactive(cursor, game_world: str, rows: list[tuple]):
     table = f"village_inactive_{game_world}"
@@ -315,19 +291,6 @@ def upsert_village_inactive(cursor, game_world: str, rows: list[tuple]):
 
 
 # ---------------------------------------------------------------------------
-# Step 8: Prune old history
-# ---------------------------------------------------------------------------
-def prune_old_history(cursor, game_world: str, today: datetime.date, retain_days: int = 7):
-    table = f"village_population_history_{game_world}"
-    cutoff = today - datetime.timedelta(days=retain_days)
-    cursor.execute(
-        sql.SQL("DELETE FROM {} WHERE snapshot_date < %s").format(sql.Identifier(table)),
-        (cutoff,),
-    )
-    log.info(f"Pruned history rows before {cutoff} for {game_world} (rowcount={cursor.rowcount})")
-
-
-# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 def run():
@@ -363,9 +326,7 @@ def run():
                 create_tables_if_not_exist(cur, game_world)
                 detect_and_insert_ownership_changes(cur, game_world, today, rows)
                 upsert_village_latest(cur, game_world, today, rows)
-                insert_population_history(cur, game_world, today, rows)
                 upsert_village_inactive(cur, game_world, rows)
-                prune_old_history(cur, game_world, today)
         log.info("Pipeline complete")
     finally:
         conn.close()

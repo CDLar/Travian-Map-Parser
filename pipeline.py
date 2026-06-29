@@ -247,13 +247,53 @@ def upsert_village_latest(cursor, game_world: str, today: datetime.date, rows: l
 
 
 # ---------------------------------------------------------------------------
-# Step 6: Upsert village_inactive with persistent days_since_growth counter
+# Step 6: Upsert village_inactive with player-level days_since_growth counter
+# days_since_growth is shared across all villages of a player: it only
+# increments when every one of that player's villages stagnated that day.
 # ---------------------------------------------------------------------------
 def upsert_village_inactive(cursor, game_world: str, rows: list[tuple]):
     table = f"village_inactive_{game_world}"
 
+    # Fetch current state so we can compare populations and carry forward counters
+    cursor.execute(
+        sql.SQL("SELECT village_id, player_id, population, days_since_growth FROM {}").format(
+            sql.Identifier(table)
+        )
+    )
+    current = {row[0]: (row[1], row[2], row[3]) for row in cursor.fetchall()}
+
+    # Build player -> current days counter (max across villages handles the
+    # transition from the old per-village tracking on first run)
+    player_current_days: dict[str, int] = {}
+    for vid, (pid, pop, days) in current.items():
+        if days is not None:
+            player_current_days[pid] = max(player_current_days.get(pid, 0), days)
+
+    # A player is "growing" (counter resets to 0) if any of their villages
+    # increased in population or changed hands today
+    growing_players: set[str] = set()
+    for r in rows:
+        village_id = r[4]
+        player_id  = r[6]
+        if village_id in current:
+            old_pid, old_pop, _ = current[village_id]
+            new_pop = int(r[10]) if r[10] is not None else 0
+            old_pop = old_pop if old_pop is not None else 0
+            if new_pop > old_pop or old_pid != player_id:
+                growing_players.add(player_id)
+
+    # Compute one counter value per player
+    player_new_days: dict[str, int] = {}
+    for r in rows:
+        pid = r[6]
+        if pid not in player_new_days:
+            if pid in growing_players or pid not in player_current_days:
+                player_new_days[pid] = 0
+            else:
+                player_new_days[pid] = player_current_days[pid] + 1
+
     insert_rows = [
-        (r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[12], 0)
+        (r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[12], player_new_days[r[6]])
         for r in rows
     ]
 
@@ -274,11 +314,7 @@ def upsert_village_inactive(cursor, game_world: str, rows: list[tuple]):
             alliance_tag      = EXCLUDED.alliance_tag,
             population        = EXCLUDED.population,
             is_capital        = EXCLUDED.is_capital,
-            days_since_growth = CASE
-                WHEN EXCLUDED.player_id != {table}.player_id THEN 0
-                WHEN EXCLUDED.population > {table}.population THEN 0
-                ELSE {table}.days_since_growth + 1
-            END
+            days_since_growth = EXCLUDED.days_since_growth
     """).format(table=sql.Identifier(table))
     execute_values(cursor, stmt, insert_rows, page_size=1000)
 

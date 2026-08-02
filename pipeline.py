@@ -131,8 +131,7 @@ def create_tables_if_not_exist(cursor, game_world: str):
     changes_table = f"village_ownership_changes_{game_world}"
     cursor.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
-            change_date      DATE NOT NULL,
-            village_id       TEXT NOT NULL,
+            village_id       TEXT NOT NULL PRIMARY KEY,
             village_name     TEXT,
             x                INTEGER,
             y                INTEGER,
@@ -141,8 +140,7 @@ def create_tables_if_not_exist(cursor, game_world: str):
             new_player_id    TEXT,
             new_player_name  TEXT,
             old_alliance_tag TEXT,
-            new_alliance_tag TEXT,
-            PRIMARY KEY (change_date, village_id)
+            new_alliance_tag TEXT
         )
     """).format(sql.Identifier(changes_table)))
     inactive_table = f"village_inactive_{game_world}"
@@ -170,7 +168,7 @@ def create_tables_if_not_exist(cursor, game_world: str):
 # ---------------------------------------------------------------------------
 NATAR_PLAYER_ID = "1"
 
-def detect_and_insert_ownership_changes(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
+def detect_and_insert_ownership_changes(cursor, game_world: str, rows: list[tuple]):
     latest_table  = f"village_latest_{game_world}"
     changes_table = f"village_ownership_changes_{game_world}"
 
@@ -191,26 +189,26 @@ def detect_and_insert_ownership_changes(cursor, game_world: str, today: datetime
         if old_player == NATAR_PLAYER_ID or old_player == new_player:
             continue
         change_rows.append((
-            today, village_id, r[5], r[1], r[2],
+            village_id, r[5], r[1], r[2],
             old_player, old_name,
             new_player, r[7],
             old_tag, r[9],
         ))
 
+    cursor.execute(sql.SQL("TRUNCATE TABLE {}").format(sql.Identifier(changes_table)))
     if change_rows:
         stmt = sql.SQL("""
             INSERT INTO {} (
-                change_date, village_id, village_name, x, y,
+                village_id, village_name, x, y,
                 old_player_id, old_player_name,
                 new_player_id, new_player_name,
                 old_alliance_tag, new_alliance_tag
             )
             VALUES %s
-            ON CONFLICT DO NOTHING
         """).format(sql.Identifier(changes_table))
         execute_values(cursor, stmt, change_rows, page_size=1000)
 
-    log.info(f"Recorded {len(change_rows)} ownership change(s) for {game_world}")
+    log.info(f"Recorded {len(change_rows)} ownership change(s) for {game_world} (table replaced)")
 
 
 # ---------------------------------------------------------------------------
@@ -360,7 +358,7 @@ def run():
         with conn:
             with conn.cursor() as cur:
                 create_tables_if_not_exist(cur, game_world)
-                detect_and_insert_ownership_changes(cur, game_world, today, rows)
+                detect_and_insert_ownership_changes(cur, game_world, rows)
                 upsert_village_latest(cur, game_world, today, rows)
                 upsert_village_inactive(cur, game_world, rows)
         log.info("Pipeline complete")

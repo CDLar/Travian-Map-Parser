@@ -119,6 +119,29 @@ def grant_anon_read(cursor, table: str):
 
 
 # ---------------------------------------------------------------------------
+# One-time migration for tables created before change_date existed on
+# village_ownership_changes (old schema: PRIMARY KEY (village_id) only,
+# truncated and replaced every run). Old rows carry no date, so they're
+# dropped rather than backfilled.
+# ---------------------------------------------------------------------------
+def _ensure_changes_table_schema(cursor, changes_table: str):
+    cursor.execute(
+        "SELECT 1 FROM information_schema.columns WHERE table_name = %s AND column_name = 'change_date'",
+        (changes_table,),
+    )
+    if cursor.fetchone():
+        return
+    log.info(f"Migrating {changes_table} to per-day schema")
+    cursor.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(changes_table)))
+    cursor.execute(sql.SQL("ALTER TABLE {} ADD COLUMN change_date DATE NOT NULL DEFAULT CURRENT_DATE").format(sql.Identifier(changes_table)))
+    cursor.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN change_date DROP DEFAULT").format(sql.Identifier(changes_table)))
+    cursor.execute(sql.SQL("ALTER TABLE {} DROP CONSTRAINT IF EXISTS {}").format(
+        sql.Identifier(changes_table), sql.Identifier(f"{changes_table}_pkey")
+    ))
+    cursor.execute(sql.SQL("ALTER TABLE {} ADD PRIMARY KEY (village_id, change_date)").format(sql.Identifier(changes_table)))
+
+
+# ---------------------------------------------------------------------------
 # Step 3: Ensure tables exist
 # ---------------------------------------------------------------------------
 def create_tables_if_not_exist(cursor, game_world: str):
@@ -143,7 +166,8 @@ def create_tables_if_not_exist(cursor, game_world: str):
     changes_table = f"village_ownership_changes_{game_world}"
     cursor.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
-            village_id       TEXT NOT NULL PRIMARY KEY,
+            village_id       TEXT NOT NULL,
+            change_date      DATE NOT NULL,
             village_name     TEXT,
             x                INTEGER,
             y                INTEGER,
@@ -152,9 +176,11 @@ def create_tables_if_not_exist(cursor, game_world: str):
             new_player_id    TEXT,
             new_player_name  TEXT,
             old_alliance_tag TEXT,
-            new_alliance_tag TEXT
+            new_alliance_tag TEXT,
+            PRIMARY KEY (village_id, change_date)
         )
     """).format(sql.Identifier(changes_table)))
+    _ensure_changes_table_schema(cursor, changes_table)
     inactive_table = f"village_inactive_{game_world}"
     cursor.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
@@ -224,7 +250,7 @@ def upsert_known_world(cursor, game_world: str, sql_url: str, world_label: str |
 # ---------------------------------------------------------------------------
 NATAR_PLAYER_ID = "1"
 
-def detect_and_insert_ownership_changes(cursor, game_world: str, rows: list[tuple]):
+def detect_and_insert_ownership_changes(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
     latest_table  = f"village_latest_{game_world}"
     changes_table = f"village_ownership_changes_{game_world}"
 
@@ -245,26 +271,40 @@ def detect_and_insert_ownership_changes(cursor, game_world: str, rows: list[tupl
         if old_player == NATAR_PLAYER_ID or old_player == new_player:
             continue
         change_rows.append((
-            village_id, r[5], r[1], r[2],
+            village_id, today, r[5], r[1], r[2],
             old_player, old_name,
             new_player, r[7],
             old_tag, r[9],
         ))
 
-    cursor.execute(sql.SQL("TRUNCATE TABLE {}").format(sql.Identifier(changes_table)))
+    # Drop anything left over from a previous day so the table only ever
+    # reflects today's changes; same-day reruns upsert instead of wiping
+    # earlier detections in this run (old_player/old_name/old_tag are left
+    # untouched on conflict so they still show the day's original owner).
+    cursor.execute(
+        sql.SQL("DELETE FROM {} WHERE change_date != %s").format(sql.Identifier(changes_table)),
+        (today,)
+    )
     if change_rows:
         stmt = sql.SQL("""
             INSERT INTO {} (
-                village_id, village_name, x, y,
+                village_id, change_date, village_name, x, y,
                 old_player_id, old_player_name,
                 new_player_id, new_player_name,
                 old_alliance_tag, new_alliance_tag
             )
             VALUES %s
+            ON CONFLICT (village_id, change_date) DO UPDATE SET
+                village_name     = EXCLUDED.village_name,
+                x                = EXCLUDED.x,
+                y                = EXCLUDED.y,
+                new_player_id    = EXCLUDED.new_player_id,
+                new_player_name  = EXCLUDED.new_player_name,
+                new_alliance_tag = EXCLUDED.new_alliance_tag
         """).format(sql.Identifier(changes_table))
         execute_values(cursor, stmt, change_rows, page_size=1000)
 
-    log.info(f"Recorded {len(change_rows)} ownership change(s) for {game_world} (table replaced)")
+    log.info(f"Recorded {len(change_rows)} ownership change(s) for {game_world} on {today}")
 
 
 # ---------------------------------------------------------------------------
@@ -418,7 +458,7 @@ def run():
             with conn.cursor() as cur:
                 create_tables_if_not_exist(cur, game_world)
                 create_known_worlds_table_if_not_exist(cur)
-                detect_and_insert_ownership_changes(cur, game_world, rows)
+                detect_and_insert_ownership_changes(cur, game_world, today, rows)
                 upsert_village_latest(cur, game_world, today, rows)
                 upsert_village_inactive(cur, game_world, rows)
                 upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed, world_tribes)

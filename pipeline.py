@@ -18,6 +18,7 @@ import csv
 import io
 import logging
 import datetime
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 import requests
 import psycopg2
@@ -107,6 +108,17 @@ def parse_rows(sql_text: str) -> list[tuple]:
 
 
 # ---------------------------------------------------------------------------
+# Grant the anon (publishable) key read access. This project has RLS enabled
+# by default on new tables, so without an explicit policy every table we
+# create here is invisible to the Chrome extension's client-side queries.
+# ---------------------------------------------------------------------------
+def grant_anon_read(cursor, table: str):
+    cursor.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
+    cursor.execute(sql.SQL("DROP POLICY IF EXISTS \"Allow anon read\" ON {}").format(sql.Identifier(table)))
+    cursor.execute(sql.SQL("CREATE POLICY \"Allow anon read\" ON {} FOR SELECT TO anon USING (true)").format(sql.Identifier(table)))
+
+
+# ---------------------------------------------------------------------------
 # Step 3: Ensure tables exist
 # ---------------------------------------------------------------------------
 def create_tables_if_not_exist(cursor, game_world: str):
@@ -160,7 +172,51 @@ def create_tables_if_not_exist(cursor, game_world: str):
             days_since_growth INTEGER NOT NULL DEFAULT 0
         )
     """).format(sql.Identifier(inactive_table)))
+
+    grant_anon_read(cursor, latest_table)
+    grant_anon_read(cursor, changes_table)
+    grant_anon_read(cursor, inactive_table)
     log.info(f"Tables verified/created for {game_world}")
+
+
+# ---------------------------------------------------------------------------
+# Step 3b: Registry of known worlds — shared with the Travian-Timer extension
+# so it can populate a server switcher without duplicating worlds.json there.
+# ---------------------------------------------------------------------------
+def create_known_worlds_table_if_not_exist(cursor):
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS known_worlds (
+            code           TEXT PRIMARY KEY,
+            base_url       TEXT NOT NULL,
+            display_name   TEXT NOT NULL,
+            speed          INTEGER NOT NULL DEFAULT 1,
+            tribe_set      INTEGER NOT NULL DEFAULT 3,
+            last_synced_at TIMESTAMPTZ
+        )
+    """)
+    # ADD COLUMN IF NOT EXISTS so the table created before speed/tribe_set
+    # existed picks them up without a manual migration.
+    cursor.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS speed INTEGER NOT NULL DEFAULT 1")
+    cursor.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS tribe_set INTEGER NOT NULL DEFAULT 3")
+    grant_anon_read(cursor, "known_worlds")
+
+
+def upsert_known_world(cursor, game_world: str, sql_url: str, world_label: str | None, speed: int, tribe_set: int):
+    parsed = urlparse(sql_url)
+    base_url = f"{parsed.scheme}://{parsed.netloc}"
+    display_name = world_label or game_world
+
+    cursor.execute("""
+        INSERT INTO known_worlds (code, base_url, display_name, speed, tribe_set, last_synced_at)
+        VALUES (%s, %s, %s, %s, %s, now())
+        ON CONFLICT (code) DO UPDATE SET
+            base_url       = EXCLUDED.base_url,
+            display_name   = EXCLUDED.display_name,
+            speed          = EXCLUDED.speed,
+            tribe_set      = EXCLUDED.tribe_set,
+            last_synced_at = EXCLUDED.last_synced_at
+    """, (game_world, base_url, display_name, speed, tribe_set))
+    log.info(f"Registered known world: {game_world} -> {base_url} ({display_name}, x{speed}, {tribe_set}-tribe)")
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +395,9 @@ def run():
 
     # 3. Resolve server and date
     game_world = os.getenv("GAME_WORLD", "eu9")
+    world_label = os.getenv("WORLD_LABEL") or None
+    world_speed = int(os.getenv("WORLD_SPEED", "1"))
+    world_tribes = int(os.getenv("WORLD_TRIBES", "3"))
     today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
     log.info(f"Server: {game_world}, Date: {today}")
 
@@ -358,9 +417,11 @@ def run():
         with conn:
             with conn.cursor() as cur:
                 create_tables_if_not_exist(cur, game_world)
+                create_known_worlds_table_if_not_exist(cur)
                 detect_and_insert_ownership_changes(cur, game_world, rows)
                 upsert_village_latest(cur, game_world, today, rows)
                 upsert_village_inactive(cur, game_world, rows)
+                upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed, world_tribes)
         log.info("Pipeline complete")
     finally:
         conn.close()

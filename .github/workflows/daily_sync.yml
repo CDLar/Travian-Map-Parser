@@ -30,6 +30,9 @@ jobs:
         env:
           GAME_WORLD: ${{ matrix.name }}
           SQL_URL:    ${{ matrix.url }}
+          WORLD_LABEL: ${{ matrix.label }}
+          WORLD_SPEED: ${{ matrix.speed }}
+          WORLD_TRIBES: ${{ matrix.tribes }}
           DB_HOST:     ${{ secrets.DB_HOST }}
           DB_PORT:     ${{ secrets.DB_PORT }}
           DB_NAME:     ${{ secrets.DB_NAME }}

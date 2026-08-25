@@ -9,8 +9,19 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - name: Discover active worlds
+        run: python discover_worlds.py --out worlds.discovered.json || echo "Discovery failed, falling back to worlds.json"
       - id: set-matrix
-        run: echo "matrix=$(jq -c . worlds.json)" >> $GITHUB_OUTPUT
+        run: |
+          if [ -s worlds.discovered.json ]; then
+            echo "matrix=$(jq -c . worlds.discovered.json)" >> $GITHUB_OUTPUT
+          else
+            echo "matrix=$(jq -c . worlds.json)" >> $GITHUB_OUTPUT
+          fi
 
   sync:
     needs: setup

@@ -22,7 +22,9 @@ import argparse
 import html
 import json
 import logging
+import random
 import re
+import time
 
 import requests
 
@@ -30,6 +32,19 @@ log = logging.getLogger(__name__)
 
 REGIONS = ["International", "America", "Asia", "Europe", "Arabics"]
 LIST_URL = "https://www.gettertools.com/en/67-Travian-server-list?l={region}"
+
+REQUEST_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+MAX_RETRIES = 3
+BASE_BACKOFF_SECONDS = 5
+MIN_DELAY_BETWEEN_REQUESTS = 2.0
+MAX_DELAY_BETWEEN_REQUESTS = 4.0
 
 ALLOWED_VERSIONS = {"Travian Legends"}
 
@@ -116,8 +131,18 @@ def parse_region(region: str, page_html: str) -> list[dict]:
 
 def fetch_region(region: str, session: requests.Session) -> str:
     url = LIST_URL.format(region=region)
-    log.info("Fetching %s", url)
-    resp = session.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+    for attempt in range(1, MAX_RETRIES + 1):
+        log.info("Fetching %s (attempt %d/%d)", url, attempt, MAX_RETRIES)
+        resp = session.get(url, timeout=30, headers=REQUEST_HEADERS)
+        if resp.status_code == 429 and attempt < MAX_RETRIES:
+            retry_after = resp.headers.get("Retry-After")
+            wait = float(retry_after) if retry_after else BASE_BACKOFF_SECONDS * (2 ** (attempt - 1))
+            wait += random.uniform(0, 1)
+            log.warning("Rate limited on %s, waiting %.1fs before retry", region, wait)
+            time.sleep(wait)
+            continue
+        resp.raise_for_status()
+        return resp.text
     resp.raise_for_status()
     return resp.text
 
@@ -128,7 +153,9 @@ def discover(regions: list[str]) -> list[dict]:
     seen_hostnames = set()
     failures = 0
 
-    for region in regions:
+    for i, region in enumerate(regions):
+        if i > 0:
+            time.sleep(random.uniform(MIN_DELAY_BETWEEN_REQUESTS, MAX_DELAY_BETWEEN_REQUESTS))
         try:
             page_html = fetch_region(region, session)
         except requests.RequestException as exc:

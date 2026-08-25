@@ -5,6 +5,8 @@ on:
 jobs:
   setup:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -21,6 +23,19 @@ jobs:
             echo "matrix=$(jq -c . worlds.discovered.json)" >> $GITHUB_OUTPUT
           else
             echo "matrix=$(jq -c . worlds.json)" >> $GITHUB_OUTPUT
+          fi
+      - name: Persist discovered worlds as the new fallback
+        if: success()
+        run: |
+          if [ -s worlds.discovered.json ] && ! diff -q worlds.discovered.json worlds.json > /dev/null 2>&1; then
+            cp worlds.discovered.json worlds.json
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add worlds.json
+            git commit -m "Auto-update worlds.json from discovery [skip ci]"
+            git push
+          else
+            echo "worlds.json already up to date"
           fi
 
   sync:

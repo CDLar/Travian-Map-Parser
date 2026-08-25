@@ -227,22 +227,21 @@ def create_known_worlds_table_if_not_exist(cursor):
     grant_anon_read(cursor, "known_worlds")
 
 
-def upsert_known_world(cursor, game_world: str, sql_url: str, world_label: str | None, speed: int, tribe_set: int):
+def upsert_known_world(cursor, game_world: str, sql_url: str, world_label: str | None, speed: int):
     parsed = urlparse(sql_url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     display_name = world_label or game_world
 
     cursor.execute("""
-        INSERT INTO known_worlds (code, base_url, display_name, speed, tribe_set, last_synced_at)
-        VALUES (%s, %s, %s, %s, %s, now())
+        INSERT INTO known_worlds (code, base_url, display_name, speed, last_synced_at)
+        VALUES (%s, %s, %s, %s, now())
         ON CONFLICT (code) DO UPDATE SET
             base_url       = EXCLUDED.base_url,
             display_name   = EXCLUDED.display_name,
             speed          = EXCLUDED.speed,
-            tribe_set      = EXCLUDED.tribe_set,
             last_synced_at = EXCLUDED.last_synced_at
-    """, (game_world, base_url, display_name, speed, tribe_set))
-    log.info(f"Registered known world: {game_world} -> {base_url} ({display_name}, x{speed}, {tribe_set}-tribe)")
+    """, (game_world, base_url, display_name, speed))
+    log.info(f"Registered known world: {game_world} -> {base_url} ({display_name}, x{speed})")
 
 
 # ---------------------------------------------------------------------------
@@ -437,7 +436,6 @@ def run():
     game_world = os.getenv("GAME_WORLD", "eu9")
     world_label = os.getenv("WORLD_LABEL") or None
     world_speed = int(os.getenv("WORLD_SPEED", "1"))
-    world_tribes = int(os.getenv("WORLD_TRIBES", "3"))
     today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
     log.info(f"Server: {game_world}, Date: {today}")
 
@@ -461,7 +459,7 @@ def run():
                 detect_and_insert_ownership_changes(cur, game_world, today, rows)
                 upsert_village_latest(cur, game_world, today, rows)
                 upsert_village_inactive(cur, game_world, rows)
-                upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed, world_tribes)
+                upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed)
         log.info("Pipeline complete")
     finally:
         conn.close()

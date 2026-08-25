@@ -97,7 +97,6 @@ def discover() -> list[dict]:
                 "url": url.rstrip("/") + "/map.sql",
                 "label": metadata.get("name", code),
                 "speed": metadata.get("speed", 1),
-                "tribes": 3,
             }
         )
 

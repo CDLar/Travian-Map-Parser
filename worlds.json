@@ -3,7 +3,6 @@
     "name": "eu9",
     "url": "https://ts9.x1.europe.travian.com/map.sql",
     "label": "Europe 9",
-    "speed": 1,
-    "tribes": 3
+    "speed": 1
   }
 ]

@@ -48,6 +48,12 @@
     "speed": 1
   },
   {
+    "name": "america9",
+    "url": "https://ts9.x1.america.travian.com/map.sql",
+    "label": "America 9",
+    "speed": 1
+  },
+  {
     "name": "arabics1",
     "url": "https://ts1.x1.arabics.travian.com/map.sql",
     "label": "Arabics 1",
@@ -189,12 +195,6 @@
     "name": "europe6",
     "url": "https://ts6.x1.europe.travian.com/map.sql",
     "label": "Europe 6",
-    "speed": 1
-  },
-  {
-    "name": "europe9",
-    "url": "https://ts9.x1.europe.travian.com/map.sql",
-    "label": "Europe 9",
     "speed": 1
   },
   {

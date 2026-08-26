@@ -17,6 +17,8 @@ import re
 import csv
 import io
 import logging
+import random
+import time
 import datetime
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
@@ -420,6 +422,38 @@ def upsert_village_inactive(cursor, game_world: str, rows: list[tuple]):
 
 
 # ---------------------------------------------------------------------------
+# DB connect with retry — Supabase's pooler caps concurrent clients (e.g.
+# session-mode pool_size 15), and this pipeline runs as one matrix job per
+# world, all hitting that same cap around the same time. Back off and retry
+# instead of failing the job outright when a slot isn't free yet.
+# ---------------------------------------------------------------------------
+DB_CONNECT_MAX_RETRIES = 6
+DB_CONNECT_BASE_DELAY_SECONDS = 5
+
+def connect_with_retry():
+    last_exc = None
+    for attempt in range(1, DB_CONNECT_MAX_RETRIES + 1):
+        try:
+            log.info(f"Connecting to database (attempt {attempt}/{DB_CONNECT_MAX_RETRIES})...")
+            return psycopg2.connect(
+                host=CONFIG["db_host"],
+                port=CONFIG["db_port"],
+                dbname=CONFIG["db_name"],
+                user=CONFIG["db_user"],
+                password=CONFIG["db_password"],
+                sslmode="require",
+                connect_timeout=10,
+            )
+        except psycopg2.OperationalError as exc:
+            last_exc = exc
+            if attempt < DB_CONNECT_MAX_RETRIES:
+                wait = DB_CONNECT_BASE_DELAY_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2)
+                log.warning(f"DB connect failed: {exc}. Retrying in {wait:.1f}s")
+                time.sleep(wait)
+    raise last_exc
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 def run():
@@ -440,16 +474,7 @@ def run():
     log.info(f"Server: {game_world}, Date: {today}")
 
     # 4. Connect to DB
-    log.info("Connecting to database...")
-    conn = psycopg2.connect(
-        host=CONFIG["db_host"],
-        port=CONFIG["db_port"],
-        dbname=CONFIG["db_name"],
-        user=CONFIG["db_user"],
-        password=CONFIG["db_password"],
-        sslmode="require",
-        connect_timeout=10,
-    )
+    conn = connect_with_retry()
 
     try:
         with conn:

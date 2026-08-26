@@ -44,6 +44,8 @@ jobs:
     timeout-minutes: 15
     environment: parser
     strategy:
+      fail-fast: false
+      max-parallel: 3
       matrix:
         include: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:

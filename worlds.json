@@ -246,6 +246,12 @@
     "speed": 3
   },
   {
+    "name": "international32",
+    "url": "https://ts32.x3.international.travian.com/map.sql",
+    "label": "International 32",
+    "speed": 3
+  },
+  {
     "name": "international4",
     "url": "https://ts4.x1.international.travian.com/map.sql",
     "label": "International 4",

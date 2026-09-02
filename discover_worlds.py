@@ -9,8 +9,11 @@ client-side (found via its startpage.*.js bundle: Config.lobby.host +
 past, current, and upcoming — each with start/end unix timestamps and a
 metadata block (speed, url, display name, type, domain).
 
-Kept: type == "normal" worlds in the five major regions, currently running
-(start has passed, end hasn't), not gated behind a registration key.
+Kept: type == "normal" worlds in the enabled regions (see ALLOWED_DOMAINS),
+currently running (start has passed, end hasn't), not gated behind a
+registration key. ALLOWED_DOMAINS is deliberately narrowed to europe +
+international for now to keep the DB load down; widen it to re-enable
+america / asia / arabics.
 Excluded: "LocalServer" (regional one-offs like Travian CZSK), "NYS"
 (New Year Special), "TTQ" (tournament qualifiers), "CW" (Community Week),
 "RoG" (Alpha/season-pass) — these are niche or key-gated event worlds
@@ -31,7 +34,9 @@ import requests
 log = logging.getLogger(__name__)
 
 METADATA_URL = "https://lobby.legends.travian.com/api/metadata"
-ALLOWED_DOMAINS = {"international", "america", "asia", "europe", "arabics"}
+# Temporarily narrowed to europe + international to reduce DB load.
+# Full set: {"international", "america", "asia", "europe", "arabics"}
+ALLOWED_DOMAINS = {"international", "europe"}
 ALLOWED_TYPES = {"normal"}
 REQUEST_HEADERS = {
     "User-Agent": (

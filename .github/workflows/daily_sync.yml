@@ -38,14 +38,34 @@ jobs:
             echo "worlds.json already up to date"
           fi
 
-  sync:
+  bootstrap:
     needs: setup
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: parser
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install psycopg2-binary requests python-dotenv
+      - run: python pipeline.py --bootstrap
+        env:
+          WORLDS_JSON: ${{ needs.setup.outputs.matrix }}
+          DB_HOST:     ${{ secrets.DB_HOST }}
+          DB_PORT:     ${{ secrets.DB_PORT }}
+          DB_NAME:     ${{ secrets.DB_NAME }}
+          DB_USER:     ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+
+  sync:
+    needs: [setup, bootstrap]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: parser
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 1
       matrix:
         include: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:

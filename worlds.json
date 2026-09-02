@@ -1,137 +1,5 @@
 [
   {
-    "name": "america1",
-    "url": "https://ts1.x1.america.travian.com/map.sql",
-    "label": "America 1",
-    "speed": 1
-  },
-  {
-    "name": "america31",
-    "url": "https://ts31.x3.america.travian.com/map.sql",
-    "label": "America 31",
-    "speed": 3
-  },
-  {
-    "name": "america4",
-    "url": "https://ts4.x1.america.travian.com/map.sql",
-    "label": "America 4",
-    "speed": 1
-  },
-  {
-    "name": "america5",
-    "url": "https://ts5.x1.america.travian.com/map.sql",
-    "label": "America 5",
-    "speed": 1
-  },
-  {
-    "name": "america50",
-    "url": "https://ts50.x5.america.travian.com/map.sql",
-    "label": "America 50",
-    "speed": 5
-  },
-  {
-    "name": "america6",
-    "url": "https://ts6.x1.america.travian.com/map.sql",
-    "label": "America 6",
-    "speed": 1
-  },
-  {
-    "name": "america7",
-    "url": "https://ts7.x1.america.travian.com/map.sql",
-    "label": "America 7",
-    "speed": 1
-  },
-  {
-    "name": "america8",
-    "url": "https://ts8.x1.america.travian.com/map.sql",
-    "label": "America 8",
-    "speed": 1
-  },
-  {
-    "name": "arabics1",
-    "url": "https://ts1.x1.arabics.travian.com/map.sql",
-    "label": "Arabics 1",
-    "speed": 1
-  },
-  {
-    "name": "arabics21",
-    "url": "https://ts21.x2.arabics.travian.com/map.sql",
-    "label": "Arabics 21",
-    "speed": 2
-  },
-  {
-    "name": "arabics5",
-    "url": "https://ts5.x1.arabics.travian.com/map.sql",
-    "label": "Arabics 5",
-    "speed": 1
-  },
-  {
-    "name": "arabics6",
-    "url": "https://ts6.x1.arabics.travian.com/map.sql",
-    "label": "Arabics 6",
-    "speed": 1
-  },
-  {
-    "name": "arabics7",
-    "url": "https://ts7.x1.arabics.travian.com/map.sql",
-    "label": "Arabics 7",
-    "speed": 1
-  },
-  {
-    "name": "arabics8",
-    "url": "https://ts8.x1.arabics.travian.com/map.sql",
-    "label": "Arabics 8",
-    "speed": 1
-  },
-  {
-    "name": "arabics9",
-    "url": "https://ts9.x1.arabics.travian.com/map.sql",
-    "label": "Arabics 9",
-    "speed": 1
-  },
-  {
-    "name": "asia1",
-    "url": "https://ts1.x1.asia.travian.com/map.sql",
-    "label": "Asia 1",
-    "speed": 1
-  },
-  {
-    "name": "asia2",
-    "url": "https://ts2.x1.asia.travian.com/map.sql",
-    "label": "Asia 2",
-    "speed": 1
-  },
-  {
-    "name": "asia3",
-    "url": "https://ts3.x1.asia.travian.com/map.sql",
-    "label": "Asia 3",
-    "speed": 1
-  },
-  {
-    "name": "asia31",
-    "url": "https://ts31.x3.asia.travian.com/map.sql",
-    "label": "Asia 31",
-    "speed": 3
-  },
-  {
-    "name": "asia5",
-    "url": "https://ts5.x1.asia.travian.com/map.sql",
-    "label": "Asia 5",
-    "speed": 1
-  },
-  {
-    "name": "asia6",
-    "url": "https://ts6.x1.asia.travian.com/map.sql",
-    "label": "Asia 6",
-    "speed": 1
-  },
-  {
-    "name": "asia7",
-    "url": "https://ts7.x1.asia.travian.com/map.sql",
-    "label": "Asia 7",
-    "speed": 1
-  },
-  {
     "name": "europe1",
     "url": "https://ts1.x1.europe.travian.com/map.sql",
     "label": "Europe 1",
@@ -192,12 +60,6 @@
     "speed": 1
   },
   {
-    "name": "europe9",
-    "url": "https://ts9.x1.europe.travian.com/map.sql",
-    "label": "Europe 9",
-    "speed": 1
-  },
-  {
     "name": "international1",
     "url": "https://ts1.x1.international.travian.com/map.sql",
     "label": "International 1",
@@ -243,6 +105,12 @@
     "name": "international31",
     "url": "https://ts31.x3.international.travian.com/map.sql",
     "label": "International 31",
+    "speed": 3
+  },
+  {
+    "name": "international32",
+    "url": "https://ts32.x3.international.travian.com/map.sql",
+    "label": "International 32",
     "speed": 3
   },
   {

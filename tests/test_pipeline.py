@@ -1,0 +1,111 @@
+import datetime
+
+import pipeline
+
+D = datetime.date
+
+
+# ---------------------------------------------------------------------------
+# parse_rows
+# ---------------------------------------------------------------------------
+def test_parse_rows_types_and_indices():
+    sql_text = (
+        "INSERT INTO `x_world` VALUES "
+        "(1,-5,10,3,'12345','Rome',67,'Alice',0,'ALLY',250,'99',TRUE,FALSE,FALSE,0);\n"
+        "INSERT INTO `x_world` VALUES "
+        "(2,1,2,1,'222','Villa',1,'Natars',NULL,NULL,100,'1',FALSE,FALSE,FALSE,0);\n"
+        "-- a comment line that must be ignored\n"
+    )
+    rows = pipeline.parse_rows(sql_text)
+    assert len(rows) == 2
+
+    r0 = rows[0]
+    assert r0[4] == "12345"          # Village ID
+    assert r0[6] == "67"             # Player ID
+    assert r0[7] == "Alice"          # Player name
+    assert r0[10] == "250"           # Population
+    assert r0[12] is True            # Capital
+
+    r1 = rows[1]
+    assert r1[8] is None             # Alliance ID -> NULL
+    assert r1[9] is None
+    assert r1[12] is False
+
+
+# ---------------------------------------------------------------------------
+# short-dump guard
+# ---------------------------------------------------------------------------
+def test_should_abort_short_dump():
+    assert pipeline._should_abort_short_dump(100, 1000) is True     # collapsed
+    assert pipeline._should_abort_short_dump(700, 1000) is False    # within tolerance
+    assert pipeline._should_abort_short_dump(599, 1000) is True     # just under 60%
+    assert pipeline._should_abort_short_dump(0, 0) is False         # first run, no baseline
+    assert pipeline._should_abort_short_dump(5, 0) is False         # no baseline
+
+
+# ---------------------------------------------------------------------------
+# compute_inactivity
+# ---------------------------------------------------------------------------
+def _series(*pairs):
+    return [(D(2026, 8, day), pop) for day, pop in pairs]
+
+
+def test_flat_player_is_inactive():
+    totals = {"7": _series((25, 500), (26, 500), (27, 500), (28, 500))}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["net_change"] == 0
+    assert m["days_tracked"] == 4
+    assert m["last_growth_date"] is None
+    assert m["is_inactive"] is True
+
+
+def test_growing_player_not_inactive():
+    totals = {"7": _series((25, 500), (26, 510), (27, 530), (28, 545))}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["net_change"] == 45
+    assert m["last_growth_date"] == D(2026, 8, 28)
+    assert m["days_since_growth"] == 0
+    assert m["is_inactive"] is False
+
+
+def test_declining_player_is_inactive():
+    totals = {"7": _series((25, 500), (26, 480), (27, 470), (28, 460))}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["net_change"] == -40
+    assert m["is_inactive"] is True
+
+
+def test_needs_min_track_days():
+    totals = {"7": _series((27, 500), (28, 500))}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["days_tracked"] == 2
+    assert m["is_inactive"] is False
+
+
+def test_natar_excluded():
+    totals = {pipeline.NATAR_PLAYER_ID: _series((25, 1), (26, 1), (27, 1), (28, 1))}
+    out = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)
+    assert pipeline.NATAR_PLAYER_ID not in out
+
+
+def test_window_trims_snapshots_outside_lookback():
+    totals = {"7": [
+        (D(2026, 8, 1), 100),    # outside the 7-day window
+        (D(2026, 8, 20), 400),   # outside
+        (D(2026, 8, 22), 400),   # inside (>= Aug 21)
+        (D(2026, 8, 25), 400),
+        (D(2026, 8, 28), 400),
+    ]}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["net_change"] == 0          # baseline is the Aug 22 total, not Aug 1
+    assert m["days_tracked"] == 3
+    assert m["is_inactive"] is True
+
+
+def test_recovery_after_dip_counts_as_growth():
+    # dips then recovers above the prior value -> last_growth_date is the recovery day
+    totals = {"7": _series((24, 500), (25, 480), (26, 470), (27, 470), (28, 510))}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["last_growth_date"] == D(2026, 8, 28)
+    assert m["net_change"] == 10
+    assert m["is_inactive"] is False

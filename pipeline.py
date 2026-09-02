@@ -1,31 +1,47 @@
 """
 x_world Daily Sync Pipeline
 ============================
-Fetches a MySQL-style .sql dump from a URL, parses INSERT statements,
-and upserts rows into village_latest, village_ownership_changes, and village_inactive tables.
+Fetches a MySQL-style .sql dump from a URL, parses INSERT statements, and syncs
+Postgres (Supabase) tables per game world:
+
+    village_latest_<world>              current snapshot, one row per village
+    village_population_history_<world>  narrow daily population snapshot (retained N days)
+    village_inactive_<world>            per-village row carrying its player's inactivity
+                                        metrics computed over a rolling window
+
+Inactivity model (windowed, per player, Natars excluded):
+    net_change_7d  = sum(pop today) - sum(pop at earliest snapshot within the window)
+    days_tracked   = distinct snapshot dates seen for the player in the window
+    is_inactive    = net_change_7d <= 0 AND days_tracked >= MIN_TRACK_DAYS
 
 Usage:
     pip install psycopg2-binary requests python-dotenv
-    python pipeline.py
+    python pipeline.py                     # sync one world (env GAME_WORLD / SQL_URL / ...)
+    python pipeline.py --bootstrap         # create tables + RLS policies for every world
+    python pipeline.py --bootstrap --reset # additionally DROP+recreate the derived tables
 
 Environment variables:
-    DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, SQL_URL, GAME_WORLD
+    DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, SQL_URL, GAME_WORLD,
+    WORLD_LABEL, WORLD_SPEED, WORLDS_JSON (inline JSON array for --bootstrap)
 """
 
 import os
 import re
 import csv
 import io
-import logging
+import json
 import random
 import time
+import logging
+import argparse
 import datetime
+from collections import defaultdict
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
+
 import requests
 import psycopg2
 from psycopg2 import sql
-from psycopg2.extras import execute_values
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -42,6 +58,26 @@ CONFIG = {
     "db_password": os.getenv("DB_PASSWORD", "your-password"),
 }
 
+# Inactivity window / thresholds
+WINDOW_DAYS            = 7    # look-back for net population change
+HISTORY_RETENTION_DAYS = 10   # keep a few days beyond the window for slack
+MIN_TRACK_DAYS         = 3    # need this many snapshots before flagging inactive
+
+# Bad-dump guard: refuse to sync if today's row count collapsed vs the table
+MIN_ROW_RATIO = 0.6
+
+# Retry / timeout tuning
+FETCH_MAX_RETRIES        = 3
+FETCH_BASE_DELAY_SECONDS = 3
+STEP_MAX_RETRIES         = 3
+STEP_BASE_DELAY_SECONDS  = 3
+DB_CONNECT_MAX_RETRIES   = 6
+DB_CONNECT_BASE_DELAY_SECONDS = 5
+STATEMENT_TIMEOUT = "300s"
+LOCK_TIMEOUT      = "15s"
+
+NATAR_PLAYER_ID = "1"
+
 # Tuple index map for parsed rows (matches SQL dump column order):
 # 0=ID, 1=X, 2=Y, 3=Tribe, 4=Village ID, 5=Village name,
 # 6=Player ID, 7=Player name, 8=Alliance ID, 9=Alliance Tag,
@@ -56,16 +92,28 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
+
 # ---------------------------------------------------------------------------
-# Step 1: Fetch the .sql file from the URL
+# Step 1: Fetch the .sql file from the URL (with retry/backoff)
 # ---------------------------------------------------------------------------
 def fetch_sql(url: str) -> str:
-    log.info(f"Fetching SQL from: {url}")
-    response = requests.get(url, timeout=60)
-    response.raise_for_status()
-    response.encoding = "utf-8"
-    log.info(f"Fetched {len(response.text):,} characters")
-    return response.text
+    last_exc: Exception | None = None
+    for attempt in range(1, FETCH_MAX_RETRIES + 1):
+        try:
+            log.info(f"Fetching SQL from {url} (attempt {attempt}/{FETCH_MAX_RETRIES})")
+            response = requests.get(url, timeout=60)
+            response.raise_for_status()
+            response.encoding = "utf-8"
+            text = response.text
+            log.info(f"Fetched {len(text):,} characters")
+            return text
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt < FETCH_MAX_RETRIES:
+                wait = FETCH_BASE_DELAY_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2)
+                log.warning(f"Fetch failed: {exc}. Retrying in {wait:.1f}s")
+                time.sleep(wait)
+    raise last_exc  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------
@@ -110,326 +158,322 @@ def parse_rows(sql_text: str) -> list[tuple]:
 
 
 # ---------------------------------------------------------------------------
-# Grant the anon (publishable) key read access. This project has RLS enabled
-# by default on new tables, so without an explicit policy every table we
-# create here is invisible to the Chrome extension's client-side queries.
+# Schema — DDL only. RLS/policy live in ensure_rls_policy (bootstrap path).
+# The ensure_rls event trigger already enables RLS on every new table, so we
+# never re-run ENABLE ROW LEVEL SECURITY / DROP POLICY on the hot path.
 # ---------------------------------------------------------------------------
-def grant_anon_read(cursor, table: str):
-    cursor.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
-    cursor.execute(sql.SQL("DROP POLICY IF EXISTS \"Allow anon read\" ON {}").format(sql.Identifier(table)))
-    cursor.execute(sql.SQL("CREATE POLICY \"Allow anon read\" ON {} FOR SELECT TO anon USING (true)").format(sql.Identifier(table)))
-
-
-# ---------------------------------------------------------------------------
-# One-time migration for tables created before change_date existed on
-# village_ownership_changes (old schema: PRIMARY KEY (village_id) only,
-# truncated and replaced every run). Old rows carry no date, so they're
-# dropped rather than backfilled.
-# ---------------------------------------------------------------------------
-def _ensure_changes_table_schema(cursor, changes_table: str):
-    cursor.execute(
-        "SELECT 1 FROM information_schema.columns WHERE table_name = %s AND column_name = 'change_date'",
-        (changes_table,),
-    )
-    if cursor.fetchone():
-        return
-    log.info(f"Migrating {changes_table} to per-day schema")
-    cursor.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(changes_table)))
-    cursor.execute(sql.SQL("ALTER TABLE {} ADD COLUMN change_date DATE NOT NULL DEFAULT CURRENT_DATE").format(sql.Identifier(changes_table)))
-    cursor.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN change_date DROP DEFAULT").format(sql.Identifier(changes_table)))
-    cursor.execute(sql.SQL("ALTER TABLE {} DROP CONSTRAINT IF EXISTS {}").format(
-        sql.Identifier(changes_table), sql.Identifier(f"{changes_table}_pkey")
-    ))
-    cursor.execute(sql.SQL("ALTER TABLE {} ADD PRIMARY KEY (village_id, change_date)").format(sql.Identifier(changes_table)))
-
-
-# ---------------------------------------------------------------------------
-# Step 3: Ensure tables exist
-# ---------------------------------------------------------------------------
-def create_tables_if_not_exist(cursor, game_world: str):
-    latest_table  = f"village_latest_{game_world}"
-    cursor.execute(sql.SQL("""
+def ensure_schema(cur, game_world: str):
+    """CREATE TABLE IF NOT EXISTS for one world's three tables. Cheap no-op when they exist."""
+    latest = f"village_latest_{game_world}"
+    cur.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
-            village_id    TEXT    NOT NULL PRIMARY KEY,
-            x             INTEGER,
-            y             INTEGER,
-            tribe         INTEGER,
-            village_name  TEXT,
-            player_id     TEXT,
-            player_name   TEXT,
-            alliance_id   TEXT,
-            alliance_tag  TEXT,
-            population    INTEGER,
-            region        TEXT,
-            is_capital    BOOLEAN,
+            village_id    TEXT NOT NULL PRIMARY KEY,
+            x INTEGER, y INTEGER, tribe INTEGER,
+            village_name TEXT, player_id TEXT, player_name TEXT,
+            alliance_id TEXT, alliance_tag TEXT,
+            population INTEGER, region TEXT, is_capital BOOLEAN,
             snapshot_date DATE
         )
-    """).format(sql.Identifier(latest_table)))
-    changes_table = f"village_ownership_changes_{game_world}"
-    cursor.execute(sql.SQL("""
+    """).format(sql.Identifier(latest)))
+
+    hist = f"village_population_history_{game_world}"
+    cur.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
-            village_id       TEXT NOT NULL,
-            change_date      DATE NOT NULL,
-            village_name     TEXT,
-            x                INTEGER,
-            y                INTEGER,
-            old_player_id    TEXT,
-            old_player_name  TEXT,
-            new_player_id    TEXT,
-            new_player_name  TEXT,
-            old_alliance_tag TEXT,
-            new_alliance_tag TEXT,
-            PRIMARY KEY (village_id, change_date)
+            village_id    TEXT NOT NULL,
+            snapshot_date DATE NOT NULL,
+            population    INTEGER,
+            player_id     TEXT,
+            PRIMARY KEY (village_id, snapshot_date)
         )
-    """).format(sql.Identifier(changes_table)))
-    _ensure_changes_table_schema(cursor, changes_table)
-    inactive_table = f"village_inactive_{game_world}"
-    cursor.execute(sql.SQL("""
+    """).format(sql.Identifier(hist)))
+    cur.execute(sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (snapshot_date)").format(
+        sql.Identifier(f"{hist}_date_idx"), sql.Identifier(hist)))
+
+    inactive = f"village_inactive_{game_world}"
+    cur.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
-            village_id        TEXT    NOT NULL PRIMARY KEY,
-            x                 INTEGER,
-            y                 INTEGER,
-            tribe             INTEGER,
-            village_name      TEXT,
-            player_id         TEXT,
-            player_name       TEXT,
-            alliance_id       TEXT,
-            alliance_tag      TEXT,
-            population        INTEGER,
-            is_capital        BOOLEAN,
-            days_since_growth INTEGER NOT NULL DEFAULT 0
+            village_id        TEXT NOT NULL PRIMARY KEY,
+            x INTEGER, y INTEGER, tribe INTEGER,
+            village_name TEXT, player_id TEXT, player_name TEXT,
+            alliance_id TEXT, alliance_tag TEXT,
+            population INTEGER, is_capital BOOLEAN,
+            days_since_growth INTEGER NOT NULL DEFAULT 0,
+            net_change_7d     INTEGER,
+            days_tracked      INTEGER NOT NULL DEFAULT 0,
+            last_growth_date  DATE,
+            is_inactive       BOOLEAN NOT NULL DEFAULT FALSE
         )
-    """).format(sql.Identifier(inactive_table)))
-
-    grant_anon_read(cursor, latest_table)
-    grant_anon_read(cursor, changes_table)
-    grant_anon_read(cursor, inactive_table)
-    log.info(f"Tables verified/created for {game_world}")
+    """).format(sql.Identifier(inactive)))
+    cur.execute(sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (is_inactive)").format(
+        sql.Identifier(f"{inactive}_inactive_idx"), sql.Identifier(inactive)))
 
 
-# ---------------------------------------------------------------------------
-# Step 3b: Registry of known worlds — shared with the Travian-Timer extension
-# so it can populate a server switcher without duplicating worlds.json there.
-# ---------------------------------------------------------------------------
-def create_known_worlds_table_if_not_exist(cursor):
-    cursor.execute("""
+def ensure_rls_policy(cur, table: str):
+    """Enable RLS (if somehow off) and add the anon read policy — only when missing."""
+    cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
+    if cur.fetchone()[0] is None:
+        return
+    cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(%s)", (f"public.{table}",))
+    row = cur.fetchone()
+    if row and not row[0]:
+        cur.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
+    cur.execute(
+        "SELECT 1 FROM pg_policies WHERE schemaname='public' AND tablename=%s AND policyname=%s",
+        (table, "Allow anon read"),
+    )
+    if not cur.fetchone():
+        cur.execute(sql.SQL(
+            'CREATE POLICY "Allow anon read" ON {} FOR SELECT TO anon USING (true)'
+        ).format(sql.Identifier(table)))
+        log.info(f"  + anon read policy on {table}")
+
+
+def ensure_known_worlds(cur):
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS known_worlds (
-            code           TEXT PRIMARY KEY,
-            base_url       TEXT NOT NULL,
-            display_name   TEXT NOT NULL,
-            speed          INTEGER NOT NULL DEFAULT 1,
-            tribe_set      INTEGER NOT NULL DEFAULT 3,
+            code TEXT PRIMARY KEY, base_url TEXT NOT NULL, display_name TEXT NOT NULL,
+            speed INTEGER NOT NULL DEFAULT 1, tribe_set INTEGER NOT NULL DEFAULT 3,
             last_synced_at TIMESTAMPTZ
         )
     """)
-    # ADD COLUMN IF NOT EXISTS so the table created before speed/tribe_set
-    # existed picks them up without a manual migration.
-    cursor.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS speed INTEGER NOT NULL DEFAULT 1")
-    cursor.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS tribe_set INTEGER NOT NULL DEFAULT 3")
-    grant_anon_read(cursor, "known_worlds")
+    cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS speed INTEGER NOT NULL DEFAULT 1")
+    cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS tribe_set INTEGER NOT NULL DEFAULT 3")
+    ensure_rls_policy(cur, "known_worlds")
 
 
-def upsert_known_world(cursor, game_world: str, sql_url: str, world_label: str | None, speed: int):
+def upsert_known_world(cur, game_world: str, sql_url: str, world_label: str | None, speed: int):
+    ensure_known_worlds(cur)
     parsed = urlparse(sql_url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     display_name = world_label or game_world
-
-    cursor.execute("""
+    cur.execute("""
         INSERT INTO known_worlds (code, base_url, display_name, speed, last_synced_at)
         VALUES (%s, %s, %s, %s, now())
         ON CONFLICT (code) DO UPDATE SET
-            base_url       = EXCLUDED.base_url,
-            display_name   = EXCLUDED.display_name,
-            speed          = EXCLUDED.speed,
+            base_url = EXCLUDED.base_url,
+            display_name = EXCLUDED.display_name,
+            speed = EXCLUDED.speed,
             last_synced_at = EXCLUDED.last_synced_at
     """, (game_world, base_url, display_name, speed))
-    log.info(f"Registered known world: {game_world} -> {base_url} ({display_name}, x{speed})")
+    log.info(f"known_worlds: {game_world} -> {base_url} ({display_name}, x{speed})")
 
 
 # ---------------------------------------------------------------------------
-# Step 4: Detect and record ownership changes
+# Bulk-load helper: COPY rows into an all-text TEMP stage table. One stable
+# query text per target instead of thousands of unique literal statements.
 # ---------------------------------------------------------------------------
-NATAR_PLAYER_ID = "1"
-
-def detect_and_insert_ownership_changes(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
-    latest_table  = f"village_latest_{game_world}"
-    changes_table = f"village_ownership_changes_{game_world}"
-
-    cursor.execute(
-        sql.SQL("SELECT village_id, player_id, player_name, alliance_tag FROM {}").format(
-            sql.Identifier(latest_table)
-        )
-    )
-    current = {row[0]: (row[1], row[2], row[3]) for row in cursor.fetchall()}
-
-    change_rows = []
-    for r in rows:
-        village_id  = r[4]
-        new_player  = r[6]
-        if new_player == NATAR_PLAYER_ID or village_id not in current:
-            continue
-        old_player, old_name, old_tag = current[village_id]
-        if old_player == NATAR_PLAYER_ID or old_player == new_player:
-            continue
-        change_rows.append((
-            village_id, today, r[5], r[1], r[2],
-            old_player, old_name,
-            new_player, r[7],
-            old_tag, r[9],
-        ))
-
-    # Drop anything left over from a previous day so the table only ever
-    # reflects today's changes; same-day reruns upsert instead of wiping
-    # earlier detections in this run (old_player/old_name/old_tag are left
-    # untouched on conflict so they still show the day's original owner).
-    cursor.execute(
-        sql.SQL("DELETE FROM {} WHERE change_date != %s").format(sql.Identifier(changes_table)),
-        (today,)
-    )
-    if change_rows:
-        stmt = sql.SQL("""
-            INSERT INTO {} (
-                village_id, change_date, village_name, x, y,
-                old_player_id, old_player_name,
-                new_player_id, new_player_name,
-                old_alliance_tag, new_alliance_tag
-            )
-            VALUES %s
-            ON CONFLICT (village_id, change_date) DO UPDATE SET
-                village_name     = EXCLUDED.village_name,
-                x                = EXCLUDED.x,
-                y                = EXCLUDED.y,
-                new_player_id    = EXCLUDED.new_player_id,
-                new_player_name  = EXCLUDED.new_player_name,
-                new_alliance_tag = EXCLUDED.new_alliance_tag
-        """).format(sql.Identifier(changes_table))
-        execute_values(cursor, stmt, change_rows, page_size=1000)
-
-    log.info(f"Recorded {len(change_rows)} ownership change(s) for {game_world} on {today}")
+def _stage_copy(cur, stage: str, columns: list[str], rows: list[tuple]):
+    cur.execute(sql.SQL("CREATE TEMP TABLE {} ({}) ON COMMIT DROP").format(
+        sql.Identifier(stage),
+        sql.SQL(", ").join(sql.SQL("{} text").format(sql.Identifier(c)) for c in columns),
+    ))
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    for row in rows:
+        writer.writerow(["" if v is None else v for v in row])
+    buf.seek(0)
+    copy_stmt = sql.SQL("COPY {} ({}) FROM STDIN WITH (FORMAT csv)").format(
+        sql.Identifier(stage),
+        sql.SQL(", ").join(sql.Identifier(c) for c in columns),
+    ).as_string(cur)
+    cur.copy_expert(copy_stmt, buf)
 
 
 # ---------------------------------------------------------------------------
-# Step 5: Upsert into village_latest
+# Step 3: village_latest
 # ---------------------------------------------------------------------------
-def upsert_village_latest(cursor, game_world: str, today: datetime.date, rows: list[tuple]):
+def upsert_village_latest(cur, game_world: str, today: datetime.date, rows: list[tuple]):
     table = f"village_latest_{game_world}"
-    insert_rows = [
-        (r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], today)
+    cols = ["village_id", "x", "y", "tribe", "village_name", "player_id", "player_name",
+            "alliance_id", "alliance_tag", "population", "region", "is_capital", "snapshot_date"]
+    staged = [
+        (r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], today.isoformat())
         for r in rows
     ]
-    stmt = sql.SQL("""
-        INSERT INTO {} (
-            village_id, x, y, tribe, village_name, player_id, player_name,
-            alliance_id, alliance_tag, population, region, is_capital, snapshot_date
-        )
-        VALUES %s
+    _stage_copy(cur, "_stg_latest", cols, staged)
+    cur.execute(sql.SQL("""
+        INSERT INTO {tbl} (village_id, x, y, tribe, village_name, player_id, player_name,
+                           alliance_id, alliance_tag, population, region, is_capital, snapshot_date)
+        SELECT village_id,
+               nullif(x,'')::int, nullif(y,'')::int, nullif(tribe,'')::int,
+               village_name, player_id, player_name, alliance_id, alliance_tag,
+               nullif(population,'')::int, region, nullif(is_capital,'')::boolean,
+               nullif(snapshot_date,'')::date
+        FROM _stg_latest
         ON CONFLICT (village_id) DO UPDATE SET
-            x             = EXCLUDED.x,
-            y             = EXCLUDED.y,
-            tribe         = EXCLUDED.tribe,
-            village_name  = EXCLUDED.village_name,
-            player_id     = EXCLUDED.player_id,
-            player_name   = EXCLUDED.player_name,
-            alliance_id   = EXCLUDED.alliance_id,
-            alliance_tag  = EXCLUDED.alliance_tag,
-            population    = EXCLUDED.population,
-            region        = EXCLUDED.region,
-            is_capital    = EXCLUDED.is_capital,
-            snapshot_date = EXCLUDED.snapshot_date
-    """).format(sql.Identifier(table))
-    execute_values(cursor, stmt, insert_rows, page_size=1000)
-    log.info(f"Upserted {len(insert_rows):,} rows into {table}")
+            x=EXCLUDED.x, y=EXCLUDED.y, tribe=EXCLUDED.tribe,
+            village_name=EXCLUDED.village_name, player_id=EXCLUDED.player_id,
+            player_name=EXCLUDED.player_name, alliance_id=EXCLUDED.alliance_id,
+            alliance_tag=EXCLUDED.alliance_tag, population=EXCLUDED.population,
+            region=EXCLUDED.region, is_capital=EXCLUDED.is_capital,
+            snapshot_date=EXCLUDED.snapshot_date
+    """).format(tbl=sql.Identifier(table)))
+    log.info(f"village_latest_{game_world}: upserted {len(staged):,} rows")
 
 
 # ---------------------------------------------------------------------------
-# Step 6: Upsert village_inactive with player-level days_since_growth counter
-# days_since_growth is shared across all villages of a player: it only
-# increments when every one of that player's villages stagnated that day.
+# Step 4: village_population_history — append today, prune beyond retention
 # ---------------------------------------------------------------------------
-def upsert_village_inactive(cursor, game_world: str, rows: list[tuple]):
-    table = f"village_inactive_{game_world}"
-
-    # Fetch current state so we can compare populations and carry forward counters
-    cursor.execute(
-        sql.SQL("SELECT village_id, player_id, population, days_since_growth FROM {}").format(
-            sql.Identifier(table)
-        )
+def upsert_population_history(cur, game_world: str, today: datetime.date, rows: list[tuple]):
+    table = f"village_population_history_{game_world}"
+    cols = ["village_id", "snapshot_date", "population", "player_id"]
+    staged = [(r[4], today.isoformat(), r[10], r[6]) for r in rows]
+    _stage_copy(cur, "_stg_hist", cols, staged)
+    cur.execute(sql.SQL("""
+        INSERT INTO {tbl} (village_id, snapshot_date, population, player_id)
+        SELECT village_id, nullif(snapshot_date,'')::date, nullif(population,'')::int, player_id
+        FROM _stg_hist
+        ON CONFLICT (village_id, snapshot_date) DO UPDATE SET
+            population = EXCLUDED.population,
+            player_id  = EXCLUDED.player_id
+    """).format(tbl=sql.Identifier(table)))
+    cutoff = (today - datetime.timedelta(days=HISTORY_RETENTION_DAYS)).isoformat()
+    cur.execute(
+        sql.SQL("DELETE FROM {} WHERE snapshot_date < %s").format(sql.Identifier(table)),
+        (cutoff,),
     )
-    current = {row[0]: (row[1], row[2], row[3]) for row in cursor.fetchall()}
+    log.info(f"village_population_history_{game_world}: +{len(staged):,} rows, "
+             f"pruned {cur.rowcount} older than {cutoff}")
 
-    # Build player -> current days counter (max across villages handles the
-    # transition from the old per-village tracking on first run)
-    player_current_days: dict[str, int] = {}
-    for vid, (pid, pop, days) in current.items():
-        if days is not None:
-            player_current_days[pid] = max(player_current_days.get(pid, 0), days)
 
-    # A player is "growing" (counter resets to 0) if any of their villages
-    # increased in population or changed hands today
-    growing_players: set[str] = set()
+# ---------------------------------------------------------------------------
+# Step 5: recompute village_inactive from the population-history window
+# ---------------------------------------------------------------------------
+def compute_inactivity(player_totals: dict, today: datetime.date,
+                       window_days: int, min_track_days: int) -> dict:
+    """Pure. player_totals: {player_id: [(snapshot_date, total_pop), ...]}.
+
+    Returns {player_id: {net_change, days_tracked, last_growth_date,
+                         days_since_growth, is_inactive}}.
+    """
+    cutoff = today - datetime.timedelta(days=window_days)
+    out: dict = {}
+    for pid, series in player_totals.items():
+        if pid == NATAR_PLAYER_ID or pid is None:
+            continue
+        pts = sorted((d, int(p)) for d, p in series if d >= cutoff)
+        if not pts:
+            continue
+        baseline_date, baseline_total = pts[0]
+        current_total = pts[-1][1]
+        days_tracked = len(pts)
+        net_change = current_total - baseline_total
+
+        last_growth_date = None
+        prev_total = None
+        for d, p in pts:
+            if prev_total is not None and p > prev_total:
+                last_growth_date = d
+            prev_total = p
+
+        if last_growth_date is not None:
+            days_since_growth = (today - last_growth_date).days
+        else:
+            days_since_growth = (pts[-1][0] - baseline_date).days
+
+        out[pid] = {
+            "net_change": net_change,
+            "days_tracked": days_tracked,
+            "last_growth_date": last_growth_date,
+            "days_since_growth": days_since_growth,
+            "is_inactive": net_change <= 0 and days_tracked >= min_track_days,
+        }
+    return out
+
+
+def recompute_village_inactive(cur, game_world: str, today: datetime.date, rows: list[tuple]):
+    hist_table     = f"village_population_history_{game_world}"
+    inactive_table = f"village_inactive_{game_world}"
+    cutoff = (today - datetime.timedelta(days=WINDOW_DAYS)).isoformat()
+
+    cur.execute(sql.SQL("""
+        SELECT player_id, snapshot_date, SUM(COALESCE(population, 0))::bigint
+        FROM {}
+        WHERE snapshot_date >= %s AND player_id IS NOT NULL AND player_id <> %s
+        GROUP BY player_id, snapshot_date
+    """).format(sql.Identifier(hist_table)), (cutoff, NATAR_PLAYER_ID))
+    player_totals: dict = defaultdict(list)
+    for pid, d, total in cur.fetchall():
+        player_totals[pid].append((d, int(total)))
+
+    metrics = compute_inactivity(player_totals, today, WINDOW_DAYS, MIN_TRACK_DAYS)
+
+    cols = ["village_id", "x", "y", "tribe", "village_name", "player_id", "player_name",
+            "alliance_id", "alliance_tag", "population", "is_capital",
+            "days_since_growth", "net_change_7d", "days_tracked", "last_growth_date", "is_inactive"]
+    staged = []
     for r in rows:
-        village_id = r[4]
-        player_id  = r[6]
-        if village_id in current:
-            old_pid, old_pop, _ = current[village_id]
-            new_pop = int(r[10]) if r[10] is not None else 0
-            old_pop = old_pop if old_pop is not None else 0
-            if new_pop > old_pop or old_pid != player_id:
-                growing_players.add(player_id)
+        m = metrics.get(r[6])
+        if m is None:
+            dsg, ncd, dtk, lgd, inact = 0, "", 0, "", False
+        else:
+            dsg = m["days_since_growth"]
+            ncd = m["net_change"]
+            dtk = m["days_tracked"]
+            lgd = m["last_growth_date"].isoformat() if m["last_growth_date"] else ""
+            inact = m["is_inactive"]
+        staged.append((r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[12],
+                       dsg, ncd, dtk, lgd, inact))
 
-    # Compute one counter value per player
-    player_new_days: dict[str, int] = {}
-    for r in rows:
-        pid = r[6]
-        if pid not in player_new_days:
-            if pid in growing_players or pid not in player_current_days:
-                player_new_days[pid] = 0
-            else:
-                player_new_days[pid] = player_current_days[pid] + 1
-
-    insert_rows = [
-        (r[4], r[1], r[2], r[3], r[5], r[6], r[7], r[8], r[9], r[10], r[12], player_new_days[r[6]])
-        for r in rows
-    ]
-
-    stmt = sql.SQL("""
-        INSERT INTO {table} (
-            village_id, x, y, tribe, village_name, player_id, player_name,
-            alliance_id, alliance_tag, population, is_capital, days_since_growth
-        )
-        VALUES %s
+    _stage_copy(cur, "_stg_inactive", cols, staged)
+    cur.execute(sql.SQL("""
+        INSERT INTO {tbl} (village_id, x, y, tribe, village_name, player_id, player_name,
+            alliance_id, alliance_tag, population, is_capital,
+            days_since_growth, net_change_7d, days_tracked, last_growth_date, is_inactive)
+        SELECT village_id,
+               nullif(x,'')::int, nullif(y,'')::int, nullif(tribe,'')::int,
+               village_name, player_id, player_name, alliance_id, alliance_tag,
+               nullif(population,'')::int, nullif(is_capital,'')::boolean,
+               nullif(days_since_growth,'')::int, nullif(net_change_7d,'')::int,
+               nullif(days_tracked,'')::int, nullif(last_growth_date,'')::date,
+               nullif(is_inactive,'')::boolean
+        FROM _stg_inactive
         ON CONFLICT (village_id) DO UPDATE SET
-            x                 = EXCLUDED.x,
-            y                 = EXCLUDED.y,
-            tribe             = EXCLUDED.tribe,
-            village_name      = EXCLUDED.village_name,
-            player_id         = EXCLUDED.player_id,
-            player_name       = EXCLUDED.player_name,
-            alliance_id       = EXCLUDED.alliance_id,
-            alliance_tag      = EXCLUDED.alliance_tag,
-            population        = EXCLUDED.population,
-            is_capital        = EXCLUDED.is_capital,
-            days_since_growth = EXCLUDED.days_since_growth
-    """).format(table=sql.Identifier(table))
-    execute_values(cursor, stmt, insert_rows, page_size=1000)
-
-    today_ids = [r[4] for r in rows]
-    cursor.execute(
-        sql.SQL("DELETE FROM {} WHERE village_id != ALL(%s)").format(sql.Identifier(table)),
-        (today_ids,)
-    )
-    log.info(f"Upserted {len(insert_rows):,} rows into {table}, removed {cursor.rowcount} departed villages")
+            x=EXCLUDED.x, y=EXCLUDED.y, tribe=EXCLUDED.tribe,
+            village_name=EXCLUDED.village_name, player_id=EXCLUDED.player_id,
+            player_name=EXCLUDED.player_name, alliance_id=EXCLUDED.alliance_id,
+            alliance_tag=EXCLUDED.alliance_tag, population=EXCLUDED.population,
+            is_capital=EXCLUDED.is_capital, days_since_growth=EXCLUDED.days_since_growth,
+            net_change_7d=EXCLUDED.net_change_7d, days_tracked=EXCLUDED.days_tracked,
+            last_growth_date=EXCLUDED.last_growth_date, is_inactive=EXCLUDED.is_inactive
+    """).format(tbl=sql.Identifier(inactive_table)))
+    cur.execute(sql.SQL("""
+        DELETE FROM {tbl} d
+        WHERE NOT EXISTS (SELECT 1 FROM _stg_inactive s WHERE s.village_id = d.village_id)
+    """).format(tbl=sql.Identifier(inactive_table)))
+    departed = cur.rowcount
+    n_inactive = sum(1 for s in staged if s[-1])
+    log.info(f"village_inactive_{game_world}: {len(staged):,} villages, "
+             f"{n_inactive:,} flagged inactive, pruned {departed} departed")
 
 
 # ---------------------------------------------------------------------------
-# DB connect with retry — Supabase's pooler caps concurrent clients (e.g.
-# session-mode pool_size 15), and this pipeline runs as one matrix job per
-# world, all hitting that same cap around the same time. Back off and retry
-# instead of failing the job outright when a slot isn't free yet.
+# Bad-dump guard
 # ---------------------------------------------------------------------------
-DB_CONNECT_MAX_RETRIES = 6
-DB_CONNECT_BASE_DELAY_SECONDS = 5
+def _should_abort_short_dump(n_today: int, existing: int, ratio: float = MIN_ROW_RATIO) -> bool:
+    return existing > 0 and n_today < ratio * existing
 
+
+def _assert_dump_sane(conn, game_world: str, n_today: int):
+    table = f"village_latest_{game_world}"
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
+        if cur.fetchone()[0] is None:
+            conn.rollback()
+            return
+        cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table)))
+        existing = cur.fetchone()[0]
+    conn.rollback()
+    if _should_abort_short_dump(n_today, existing):
+        raise SystemExit(
+            f"ABORT {game_world}: parsed {n_today:,} rows but {table} has {existing:,} "
+            f"(< {MIN_ROW_RATIO:.0%}); refusing to sync a likely-truncated dump."
+        )
+
+
+# ---------------------------------------------------------------------------
+# DB connect / session config / per-step retry
+# ---------------------------------------------------------------------------
 def connect_with_retry():
     last_exc = None
     for attempt in range(1, DB_CONNECT_MAX_RETRIES + 1):
@@ -453,41 +497,131 @@ def connect_with_retry():
     raise last_exc
 
 
+def _configure_session(conn):
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
+        cur.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
+        cur.execute("SET idle_in_transaction_session_timeout = '120s'")
+    conn.autocommit = False
+
+
+def run_step(name: str, conn, fn):
+    """Run one write step in its own transaction, committing on success.
+    Retries transient DB errors (timeouts, dropped connections); returns the
+    (possibly reconnected) connection."""
+    for attempt in range(1, STEP_MAX_RETRIES + 1):
+        try:
+            with conn.cursor() as cur:
+                fn(cur)
+            conn.commit()
+            return conn
+        except (psycopg2.OperationalError, psycopg2.InterfaceError) as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            if attempt >= STEP_MAX_RETRIES:
+                log.error(f"Step '{name}' failed after {attempt} attempts: {exc}")
+                raise
+            wait = STEP_BASE_DELAY_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2)
+            log.warning(f"Step '{name}' attempt {attempt} failed ({exc}); retrying in {wait:.1f}s")
+            time.sleep(wait)
+            if conn.closed:
+                conn = connect_with_retry()
+                _configure_session(conn)
+    return conn
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap — one-time / pre-sync: tables + RLS policies for every world
+# ---------------------------------------------------------------------------
+def _load_worlds() -> list[dict]:
+    raw = os.getenv("WORLDS_JSON")
+    if raw:
+        return json.loads(raw)
+    here = os.path.dirname(os.path.abspath(__file__))
+    for fname in ("worlds.discovered.json", "worlds.json"):
+        path = os.path.join(here, fname)
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+    raise SystemExit("ABORT: no WORLDS_JSON env var and no worlds.json on disk")
+
+
+def bootstrap(reset: bool):
+    worlds = _load_worlds()
+    log.info(f"Bootstrap: {len(worlds)} worlds (reset={reset})")
+    conn = connect_with_retry()
+    _configure_session(conn)
+    conn.autocommit = True  # each DDL commits immediately — no long-held locks
+    try:
+        with conn.cursor() as cur:
+            ensure_known_worlds(cur)
+            for w in worlds:
+                gw = w["name"]
+                if reset:
+                    for pref in ("village_inactive", "village_population_history"):
+                        cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(
+                            sql.Identifier(f"{pref}_{gw}")))
+                    log.info(f"  [reset] dropped village_inactive_{gw}, village_population_history_{gw}")
+                ensure_schema(cur, gw)
+                for pref in ("village_latest", "village_population_history", "village_inactive"):
+                    ensure_rls_policy(cur, f"{pref}_{gw}")
+        log.info(f"Bootstrap complete for {len(worlds)} worlds")
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-def run():
-    # 1. Fetch
-    sql_text = fetch_sql(CONFIG["sql_url"])
+def _parse_args():
+    p = argparse.ArgumentParser(description="x_world daily sync pipeline")
+    p.add_argument("--bootstrap", action="store_true",
+                   help="create tables + RLS policies for every world, then exit")
+    p.add_argument("--reset", action="store_true",
+                   help="with --bootstrap: DROP+recreate village_inactive / population_history")
+    return p.parse_args()
 
-    # 2. Parse
-    rows = parse_rows(sql_text)
-    if not rows:
-        log.error("No rows parsed — check the URL or file format.")
+
+def run():
+    args = _parse_args()
+    if args.bootstrap:
+        bootstrap(reset=args.reset)
         return
 
-    # 3. Resolve server and date
-    game_world = os.getenv("GAME_WORLD", "eu9")
+    sql_text = fetch_sql(CONFIG["sql_url"])
+    rows = parse_rows(sql_text)
+    if not rows:
+        raise SystemExit("ABORT: no rows parsed — check the URL or file format.")
+
+    game_world  = os.getenv("GAME_WORLD", "eu9")
     world_label = os.getenv("WORLD_LABEL") or None
     world_speed = int(os.getenv("WORLD_SPEED", "1"))
     today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
-    log.info(f"Server: {game_world}, Date: {today}")
+    log.info(f"World: {game_world}  Date: {today}  Rows: {len(rows):,}")
 
-    # 4. Connect to DB
     conn = connect_with_retry()
-
+    _configure_session(conn)
     try:
-        with conn:
-            with conn.cursor() as cur:
-                create_tables_if_not_exist(cur, game_world)
-                create_known_worlds_table_if_not_exist(cur)
-                detect_and_insert_ownership_changes(cur, game_world, today, rows)
-                upsert_village_latest(cur, game_world, today, rows)
-                upsert_village_inactive(cur, game_world, rows)
-                upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed)
-        log.info("Pipeline complete")
+        conn = run_step("ensure_schema", conn,
+                        lambda cur: ensure_schema(cur, game_world))
+        _assert_dump_sane(conn, game_world, len(rows))
+        conn = run_step("village_latest", conn,
+                        lambda cur: upsert_village_latest(cur, game_world, today, rows))
+        conn = run_step("population_history", conn,
+                        lambda cur: upsert_population_history(cur, game_world, today, rows))
+        conn = run_step("village_inactive", conn,
+                        lambda cur: recompute_village_inactive(cur, game_world, today, rows))
+        conn = run_step("known_worlds", conn,
+                        lambda cur: upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed))
+        log.info(f"Pipeline complete for {game_world}")
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

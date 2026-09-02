@@ -6,12 +6,6 @@
     "speed": 1
   },
   {
-    "name": "europe10",
-    "url": "https://ts10.x1.europe.travian.com/map.sql",
-    "label": "Europe 10",
-    "speed": 1
-  },
-  {
     "name": "europe11",
     "url": "https://ts11.x1.europe.travian.com/map.sql",
     "label": "Europe 11",

@@ -228,6 +228,67 @@ def ensure_rls_policy(cur, table: str):
         log.info(f"  + anon read policy on {table}")
 
 
+def _domain_of(code: str) -> str:
+    """World codes are '<domain><number>' (e.g. 'europe12' -> 'europe')."""
+    m = re.match(r"^[a-z]+", code)
+    return m.group(0) if m else code
+
+
+def _compute_stale_codes(existing_codes: set[str], current_codes: set[str],
+                          scoped_domains: set[str] | None) -> set[str]:
+    """Pure: which existing world codes should be dropped.
+
+    scoped_domains=None means an unscoped/full run — any existing code not
+    in current_codes is stale. When scoped_domains is given (a domain-scoped
+    run, e.g. only 'international' was just discovered), a code outside
+    those domains is never touched, since this run has no visibility into
+    whether it's actually still active."""
+    candidates = existing_codes
+    if scoped_domains is not None:
+        candidates = {c for c in existing_codes if _domain_of(c) in scoped_domains}
+    return {c for c in candidates if c not in current_codes}
+
+
+def cleanup_stale_worlds(cur, current_codes: set[str], scoped_domains: set[str] | None = None):
+    """Drop per-world tables + known_worlds row for any world no longer in
+    the current discovery list, so retired worlds don't accumulate forever.
+    scoped_domains restricts consideration to a subset of domains (see
+    _compute_stale_codes) — required for domain-scoped/staggered runs."""
+    prefixes = ("village_latest", "village_population_history", "village_inactive")
+    existing: set[str] = set()
+    for pref in prefixes:
+        cur.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE %s",
+            (f"{pref}_%",),
+        )
+        for (tablename,) in cur.fetchall():
+            existing.add(tablename[len(pref) + 1:])
+    cur.execute("SELECT code FROM known_worlds")
+    for (code,) in cur.fetchall():
+        existing.add(code)
+
+    stale = _compute_stale_codes(existing, current_codes, scoped_domains)
+
+    for code in sorted(stale):
+        for pref in prefixes:
+            cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(
+                sql.Identifier(f"{pref}_{code}")))
+        cur.execute("DELETE FROM known_worlds WHERE code = %s", (code,))
+        log.info(f"  [cleanup] dropped stale world: {code}")
+    if not stale:
+        log.info("  [cleanup] no stale worlds found")
+
+
+def tune_autovacuum(cur, game_world: str):
+    """Lower the dead-tuple threshold on the daily-rewritten tables so autovacuum
+    cleans up in small frequent passes instead of one large catch-up sweep."""
+    for pref in ("village_latest", "village_inactive"):
+        cur.execute(sql.SQL(
+            "ALTER TABLE {} SET (autovacuum_vacuum_scale_factor = 0.05, "
+            "autovacuum_analyze_scale_factor = 0.05)"
+        ).format(sql.Identifier(f"{pref}_{game_world}")))
+
+
 def ensure_known_worlds(cur):
     cur.execute("""
         CREATE TABLE IF NOT EXISTS known_worlds (
@@ -292,7 +353,7 @@ def upsert_village_latest(cur, game_world: str, today: datetime.date, rows: list
     ]
     _stage_copy(cur, "_stg_latest", cols, staged)
     cur.execute(sql.SQL("""
-        INSERT INTO {tbl} (village_id, x, y, tribe, village_name, player_id, player_name,
+        INSERT INTO {tbl} AS t (village_id, x, y, tribe, village_name, player_id, player_name,
                            alliance_id, alliance_tag, population, region, is_capital, snapshot_date)
         SELECT village_id,
                nullif(x,'')::int, nullif(y,'')::int, nullif(tribe,'')::int,
@@ -307,8 +368,16 @@ def upsert_village_latest(cur, game_world: str, today: datetime.date, rows: list
             alliance_tag=EXCLUDED.alliance_tag, population=EXCLUDED.population,
             region=EXCLUDED.region, is_capital=EXCLUDED.is_capital,
             snapshot_date=EXCLUDED.snapshot_date
+        WHERE (t.x, t.y, t.tribe, t.village_name, t.player_id, t.player_name,
+               t.alliance_id, t.alliance_tag, t.population, t.region, t.is_capital)
+              IS DISTINCT FROM
+              (EXCLUDED.x, EXCLUDED.y, EXCLUDED.tribe, EXCLUDED.village_name, EXCLUDED.player_id,
+               EXCLUDED.player_name, EXCLUDED.alliance_id, EXCLUDED.alliance_tag, EXCLUDED.population,
+               EXCLUDED.region, EXCLUDED.is_capital)
     """).format(tbl=sql.Identifier(table)))
-    log.info(f"village_latest_{game_world}: upserted {len(staged):,} rows")
+    written = cur.rowcount
+    log.info(f"village_latest_{game_world}: {written:,} written, "
+             f"{len(staged) - written:,} unchanged-skipped (of {len(staged):,})")
 
 
 # ---------------------------------------------------------------------------
@@ -417,7 +486,7 @@ def recompute_village_inactive(cur, game_world: str, today: datetime.date, rows:
 
     _stage_copy(cur, "_stg_inactive", cols, staged)
     cur.execute(sql.SQL("""
-        INSERT INTO {tbl} (village_id, x, y, tribe, village_name, player_id, player_name,
+        INSERT INTO {tbl} AS t (village_id, x, y, tribe, village_name, player_id, player_name,
             alliance_id, alliance_tag, population, is_capital,
             days_since_growth, net_change_7d, days_tracked, last_growth_date, is_inactive)
         SELECT village_id,
@@ -436,7 +505,16 @@ def recompute_village_inactive(cur, game_world: str, today: datetime.date, rows:
             is_capital=EXCLUDED.is_capital, days_since_growth=EXCLUDED.days_since_growth,
             net_change_7d=EXCLUDED.net_change_7d, days_tracked=EXCLUDED.days_tracked,
             last_growth_date=EXCLUDED.last_growth_date, is_inactive=EXCLUDED.is_inactive
+        WHERE (t.x, t.y, t.tribe, t.village_name, t.player_id, t.player_name,
+               t.alliance_id, t.alliance_tag, t.population, t.is_capital,
+               t.days_since_growth, t.net_change_7d, t.days_tracked, t.last_growth_date, t.is_inactive)
+              IS DISTINCT FROM
+              (EXCLUDED.x, EXCLUDED.y, EXCLUDED.tribe, EXCLUDED.village_name, EXCLUDED.player_id,
+               EXCLUDED.player_name, EXCLUDED.alliance_id, EXCLUDED.alliance_tag, EXCLUDED.population,
+               EXCLUDED.is_capital, EXCLUDED.days_since_growth, EXCLUDED.net_change_7d,
+               EXCLUDED.days_tracked, EXCLUDED.last_growth_date, EXCLUDED.is_inactive)
     """).format(tbl=sql.Identifier(inactive_table)))
+    written = cur.rowcount
     cur.execute(sql.SQL("""
         DELETE FROM {tbl} d
         WHERE NOT EXISTS (SELECT 1 FROM _stg_inactive s WHERE s.village_id = d.village_id)
@@ -444,12 +522,24 @@ def recompute_village_inactive(cur, game_world: str, today: datetime.date, rows:
     departed = cur.rowcount
     n_inactive = sum(1 for s in staged if s[-1])
     log.info(f"village_inactive_{game_world}: {len(staged):,} villages, "
+             f"{written:,} written, {len(staged) - written:,} unchanged-skipped, "
              f"{n_inactive:,} flagged inactive, pruned {departed} departed")
 
 
 # ---------------------------------------------------------------------------
 # Bad-dump guard
 # ---------------------------------------------------------------------------
+def purge_natar_rows(cur, game_world: str):
+    """Natar (NPC) villages are never real players — remove any rows written
+    before this exclusion existed. Cheap no-op once the tables are clean."""
+    for pref in ("village_latest", "village_population_history", "village_inactive"):
+        table = f"{pref}_{game_world}"
+        cur.execute(sql.SQL("DELETE FROM {} WHERE player_id = %s").format(
+            sql.Identifier(table)), (NATAR_PLAYER_ID,))
+        if cur.rowcount:
+            log.info(f"  purged {cur.rowcount} leftover Natar rows from {table}")
+
+
 def _should_abort_short_dump(n_today: int, existing: int, ratio: float = MIN_ROW_RATIO) -> bool:
     return existing > 0 and n_today < ratio * existing
 
@@ -551,13 +641,16 @@ def _load_worlds() -> list[dict]:
 
 def bootstrap(reset: bool):
     worlds = _load_worlds()
-    log.info(f"Bootstrap: {len(worlds)} worlds (reset={reset})")
+    domains_raw = os.getenv("DOMAINS", "").strip()
+    scoped_domains = {d.strip() for d in domains_raw.split(",") if d.strip()} or None
+    log.info(f"Bootstrap: {len(worlds)} worlds (reset={reset}, domains={scoped_domains or 'all'})")
     conn = connect_with_retry()
     _configure_session(conn)
     conn.autocommit = True  # each DDL commits immediately — no long-held locks
     try:
         with conn.cursor() as cur:
             ensure_known_worlds(cur)
+            cleanup_stale_worlds(cur, {w["name"] for w in worlds}, scoped_domains)
             for w in worlds:
                 gw = w["name"]
                 if reset:
@@ -568,6 +661,7 @@ def bootstrap(reset: bool):
                 ensure_schema(cur, gw)
                 for pref in ("village_latest", "village_population_history", "village_inactive"):
                     ensure_rls_policy(cur, f"{pref}_{gw}")
+                tune_autovacuum(cur, gw)
         log.info(f"Bootstrap complete for {len(worlds)} worlds")
     finally:
         conn.close()
@@ -596,6 +690,10 @@ def run():
     if not rows:
         raise SystemExit("ABORT: no rows parsed — check the URL or file format.")
 
+    n_before = len(rows)
+    rows = [r for r in rows if r[6] != NATAR_PLAYER_ID]
+    log.info(f"Filtered out {n_before - len(rows):,} Natar villages ({len(rows):,} remain)")
+
     game_world  = os.getenv("GAME_WORLD", "eu9")
     world_label = os.getenv("WORLD_LABEL") or None
     world_speed = int(os.getenv("WORLD_SPEED", "1"))
@@ -607,6 +705,8 @@ def run():
     try:
         conn = run_step("ensure_schema", conn,
                         lambda cur: ensure_schema(cur, game_world))
+        conn = run_step("purge_natars", conn,
+                        lambda cur: purge_natar_rows(cur, game_world))
         _assert_dump_sane(conn, game_world, len(rows))
         conn = run_step("village_latest", conn,
                         lambda cur: upsert_village_latest(cur, game_world, today, rows))

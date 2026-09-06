@@ -109,3 +109,37 @@ def test_recovery_after_dip_counts_as_growth():
     assert m["last_growth_date"] == D(2026, 8, 28)
     assert m["net_change"] == 10
     assert m["is_inactive"] is False
+
+
+# ---------------------------------------------------------------------------
+# domain-scoped stale-world cleanup
+# ---------------------------------------------------------------------------
+def test_domain_of():
+    assert pipeline._domain_of("europe12") == "europe"
+    assert pipeline._domain_of("international100") == "international"
+    assert pipeline._domain_of("america5") == "america"
+
+
+def test_unscoped_cleanup_drops_any_missing_code():
+    existing = {"europe1", "europe2", "international1"}
+    current = {"europe1", "international1"}
+    stale = pipeline._compute_stale_codes(existing, current, scoped_domains=None)
+    assert stale == {"europe2"}
+
+
+def test_domain_scoped_run_never_touches_other_domains():
+    # An international-only run sees zero europe codes in current_codes —
+    # unscoped logic would wrongly nuke every europe world's tables.
+    existing = {"europe1", "europe2", "international1", "international2"}
+    current = {"international1"}  # international2 genuinely ended
+    stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"international"})
+    assert stale == {"international2"}
+    assert "europe1" not in stale
+    assert "europe2" not in stale
+
+
+def test_domain_scoped_run_with_no_missing_codes():
+    existing = {"europe1", "international1"}
+    current = {"international1"}
+    stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"international"})
+    assert stale == set()

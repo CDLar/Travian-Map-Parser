@@ -74,7 +74,7 @@ def is_active(entry: dict, now: int) -> bool:
     return True
 
 
-def discover() -> list[dict]:
+def discover(domains: set[str] = ALLOWED_DOMAINS) -> list[dict]:
     entries = fetch_metadata()
     now = int(time.time())
     worlds = []
@@ -82,7 +82,7 @@ def discover() -> list[dict]:
     for entry in entries:
         domain = entry.get("domain")
         metadata = entry.get("metadata") or {}
-        if domain not in ALLOWED_DOMAINS:
+        if domain not in domains:
             continue
         if metadata.get("type") not in ALLOWED_TYPES:
             continue
@@ -115,11 +115,23 @@ def discover() -> list[dict]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", help="Write JSON to this file instead of stdout")
+    parser.add_argument("--domains", help=(
+        "Comma-separated subset of domains to discover (e.g. 'international' "
+        "or 'europe'). Defaults to all of: " + ", ".join(sorted(ALLOWED_DOMAINS))
+    ))
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-    worlds = discover()
+    domains = ALLOWED_DOMAINS
+    if args.domains:
+        domains = {d.strip() for d in args.domains.split(",") if d.strip()}
+        unknown = domains - ALLOWED_DOMAINS
+        if unknown:
+            raise SystemExit(f"ABORT: unknown domain(s) {sorted(unknown)}; "
+                              f"allowed: {sorted(ALLOWED_DOMAINS)}")
+
+    worlds = discover(domains)
     log.info("Discovered %d active world(s)", len(worlds))
 
     output = json.dumps(worlds, indent=2)

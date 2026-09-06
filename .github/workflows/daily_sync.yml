@@ -1,6 +1,13 @@
 name: Daily Travian Sync
 on:
   workflow_dispatch:       # triggered externally via cron-job.org
+    inputs:
+      domains:
+        description: >
+          Comma-separated domain subset to sync (e.g. "international" or
+          "europe"). Leave empty for the full set (today's default behavior).
+        required: false
+        default: ''
 
 jobs:
   setup:
@@ -16,7 +23,12 @@ jobs:
           python-version: '3.12'
       - run: pip install requests
       - name: Discover active worlds
-        run: python discover_worlds.py --out worlds.discovered.json || echo "Discovery failed, falling back to worlds.json"
+        run: |
+          DOMAINS_ARG=""
+          if [ -n "${{ inputs.domains }}" ]; then
+            DOMAINS_ARG="--domains ${{ inputs.domains }}"
+          fi
+          python discover_worlds.py --out worlds.discovered.json $DOMAINS_ARG || echo "Discovery failed, falling back to worlds.json"
       - id: set-matrix
         run: |
           if [ -s worlds.discovered.json ]; then
@@ -25,7 +37,9 @@ jobs:
             echo "matrix=$(jq -c . worlds.json)" >> $GITHUB_OUTPUT
           fi
       - name: Persist discovered worlds as the new fallback
-        if: success()
+        # Skipped for a domain-scoped run — its output is a partial world
+        # list and must not overwrite the full committed fallback.
+        if: success() && inputs.domains == ''
         run: |
           if [ -s worlds.discovered.json ] && ! diff -q worlds.discovered.json worlds.json > /dev/null 2>&1; then
             cp worlds.discovered.json worlds.json
@@ -52,6 +66,7 @@ jobs:
       - run: python pipeline.py --bootstrap
         env:
           WORLDS_JSON: ${{ needs.setup.outputs.matrix }}
+          DOMAINS:     ${{ inputs.domains }}
           DB_HOST:     ${{ secrets.DB_HOST }}
           DB_PORT:     ${{ secrets.DB_PORT }}
           DB_NAME:     ${{ secrets.DB_NAME }}

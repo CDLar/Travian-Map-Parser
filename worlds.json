@@ -126,12 +126,6 @@
     "speed": 1
   },
   {
-    "name": "international8",
-    "url": "https://ts8.x1.international.travian.com/map.sql",
-    "label": "International 8",
-    "speed": 1
-  },
-  {
     "name": "international9",
     "url": "https://ts9.x1.international.travian.com/map.sql",
     "label": "International 9",

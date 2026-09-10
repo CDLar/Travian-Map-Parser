@@ -11,9 +11,8 @@ metadata block (speed, url, display name, type, domain).
 
 Kept: type == "normal" worlds in the enabled regions (see ALLOWED_DOMAINS),
 currently running (start has passed, end hasn't), not gated behind a
-registration key. ALLOWED_DOMAINS is deliberately narrowed to europe +
-international for now to keep the DB load down; widen it to re-enable
-america / asia / arabics.
+registration key. ALLOWED_DOMAINS covers the full set: international,
+europe, america, asia, and arabics.
 Excluded: "LocalServer" (regional one-offs like Travian CZSK), "NYS"
 (New Year Special), "TTQ" (tournament qualifiers), "CW" (Community Week),
 "RoG" (Alpha/season-pass) — these are niche or key-gated event worlds
@@ -34,9 +33,7 @@ import requests
 log = logging.getLogger(__name__)
 
 METADATA_URL = "https://lobby.legends.travian.com/api/metadata"
-# Temporarily narrowed to europe + international to reduce DB load.
-# Full set: {"international", "america", "asia", "europe", "arabics"}
-ALLOWED_DOMAINS = {"international", "europe"}
+ALLOWED_DOMAINS = {"international", "europe", "america", "asia", "arabics"}
 ALLOWED_TYPES = {"normal"}
 REQUEST_HEADERS = {
     "User-Agent": (

@@ -112,6 +112,36 @@ def test_recovery_after_dip_counts_as_growth():
 
 
 # ---------------------------------------------------------------------------
+# _aggregate_daily_totals (village -> player rollup for population history)
+# ---------------------------------------------------------------------------
+def _row(village_id, player_id, population):
+    """Minimal 16-element x_world row tuple, matching parse_rows' index map.
+    Only village_id (4), player_id (6), and population (10) matter here."""
+    r = [None] * 16
+    r[4], r[6], r[10] = village_id, player_id, population
+    return tuple(r)
+
+
+def test_aggregate_sums_multiple_villages_per_player():
+    rows = [_row("101", "7", "250"), _row("102", "7", "300"), _row("103", "9", "100")]
+    totals = pipeline._aggregate_daily_totals(rows)
+    assert totals == {"7": 550, "9": 100}
+
+
+def test_aggregate_skips_unowned_villages():
+    rows = [_row("101", "7", "250"), _row("999", None, "40")]
+    totals = pipeline._aggregate_daily_totals(rows)
+    assert totals == {"7": 250}
+    assert None not in totals
+
+
+def test_aggregate_coerces_population_to_int():
+    totals = pipeline._aggregate_daily_totals([_row("101", "7", "250")])
+    assert totals["7"] == 250
+    assert isinstance(totals["7"], int)
+
+
+# ---------------------------------------------------------------------------
 # domain-scoped stale-world cleanup
 # ---------------------------------------------------------------------------
 def test_domain_of():

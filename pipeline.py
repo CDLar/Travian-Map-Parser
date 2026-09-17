@@ -5,7 +5,7 @@ Fetches a MySQL-style .sql dump from a URL, parses INSERT statements, and syncs
 Postgres (Supabase) tables per game world:
 
     village_latest_<world>              current snapshot, one row per village
-    village_population_history_<world>  narrow daily population snapshot (retained N days)
+    village_population_history_<world>  daily per-player population total (retained N days)
     village_inactive_<world>            per-village row carrying its player's inactivity
                                         metrics computed over a rolling window
 
@@ -60,7 +60,8 @@ CONFIG = {
 
 # Inactivity window / thresholds
 WINDOW_DAYS            = 7    # look-back for net population change
-HISTORY_RETENTION_DAYS = 10   # keep a few days beyond the window for slack
+HISTORY_RETENTION_DAYS = 7    # matches WINDOW_DAYS exactly: prune runs before recompute
+                               # reads, so retention == window loses zero data (see run())
 MIN_TRACK_DAYS         = 3    # need this many snapshots before flagging inactive
 
 # Bad-dump guard: refuse to sync if today's row count collapsed vs the table
@@ -179,11 +180,10 @@ def ensure_schema(cur, game_world: str):
     hist = f"village_population_history_{game_world}"
     cur.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
-            village_id    TEXT NOT NULL,
+            player_id     TEXT NOT NULL,
             snapshot_date DATE NOT NULL,
             population    INTEGER,
-            player_id     TEXT,
-            PRIMARY KEY (village_id, snapshot_date)
+            PRIMARY KEY (player_id, snapshot_date)
         )
     """).format(sql.Identifier(hist)))
     cur.execute(sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (snapshot_date)").format(
@@ -383,25 +383,38 @@ def upsert_village_latest(cur, game_world: str, today: datetime.date, rows: list
 # ---------------------------------------------------------------------------
 # Step 4: village_population_history — append today, prune beyond retention
 # ---------------------------------------------------------------------------
+def _aggregate_daily_totals(rows: list[tuple]) -> dict[str, int]:
+    """Sum village population per player_id. Villages with no player_id
+    (unowned) are skipped — player_id is the history table's PRIMARY KEY and
+    can't be NULL."""
+    totals: dict[str, int] = defaultdict(int)
+    for r in rows:
+        pid = r[6]
+        if pid is None:
+            continue
+        totals[pid] += int(r[10] or 0)
+    return totals
+
+
 def upsert_population_history(cur, game_world: str, today: datetime.date, rows: list[tuple]):
     table = f"village_population_history_{game_world}"
-    cols = ["village_id", "snapshot_date", "population", "player_id"]
-    staged = [(r[4], today.isoformat(), r[10], r[6]) for r in rows]
+    cols = ["player_id", "snapshot_date", "population"]
+    totals = _aggregate_daily_totals(rows)
+    staged = [(pid, today.isoformat(), total) for pid, total in totals.items()]
     _stage_copy(cur, "_stg_hist", cols, staged)
     cur.execute(sql.SQL("""
-        INSERT INTO {tbl} (village_id, snapshot_date, population, player_id)
-        SELECT village_id, nullif(snapshot_date,'')::date, nullif(population,'')::int, player_id
+        INSERT INTO {tbl} (player_id, snapshot_date, population)
+        SELECT player_id, nullif(snapshot_date,'')::date, nullif(population,'')::int
         FROM _stg_hist
-        ON CONFLICT (village_id, snapshot_date) DO UPDATE SET
-            population = EXCLUDED.population,
-            player_id  = EXCLUDED.player_id
+        ON CONFLICT (player_id, snapshot_date) DO UPDATE SET
+            population = EXCLUDED.population
     """).format(tbl=sql.Identifier(table)))
     cutoff = (today - datetime.timedelta(days=HISTORY_RETENTION_DAYS)).isoformat()
     cur.execute(
         sql.SQL("DELETE FROM {} WHERE snapshot_date < %s").format(sql.Identifier(table)),
         (cutoff,),
     )
-    log.info(f"village_population_history_{game_world}: +{len(staged):,} rows, "
+    log.info(f"village_population_history_{game_world}: +{len(staged):,} player-days, "
              f"pruned {cur.rowcount} older than {cutoff}")
 
 
@@ -456,10 +469,9 @@ def recompute_village_inactive(cur, game_world: str, today: datetime.date, rows:
     cutoff = (today - datetime.timedelta(days=WINDOW_DAYS)).isoformat()
 
     cur.execute(sql.SQL("""
-        SELECT player_id, snapshot_date, SUM(COALESCE(population, 0))::bigint
+        SELECT player_id, snapshot_date, COALESCE(population, 0)::bigint
         FROM {}
-        WHERE snapshot_date >= %s AND player_id IS NOT NULL AND player_id <> %s
-        GROUP BY player_id, snapshot_date
+        WHERE snapshot_date >= %s AND player_id <> %s
     """).format(sql.Identifier(hist_table)), (cutoff, NATAR_PLAYER_ID))
     player_totals: dict = defaultdict(list)
     for pid, d, total in cur.fetchall():

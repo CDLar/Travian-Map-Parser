@@ -168,6 +168,26 @@ def test_domain_scoped_run_never_touches_other_domains():
     assert "europe2" not in stale
 
 
+def test_group_of():
+    assert pipeline._group_of("europe12") == "europe"
+    assert pipeline._group_of("cz1") == "local"
+    assert pipeline._group_of("pt20") == "local"
+
+
+def test_local_scoped_run_only_touches_national_servers():
+    existing = {"europe1", "international1", "cz1", "pt20"}
+    current = {"cz1"}  # pt20 ended
+    stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"local"})
+    assert stale == {"pt20"}
+
+
+def test_regional_scoped_run_never_touches_national_servers():
+    existing = {"international1", "id30"}
+    current = {"international1"}
+    stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"international"})
+    assert stale == set()
+
+
 def test_domain_scoped_run_with_no_missing_codes():
     existing = {"europe1", "international1"}
     current = {"international1"}

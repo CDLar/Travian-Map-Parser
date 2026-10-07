@@ -4,8 +4,9 @@ on:
     inputs:
       domains:
         description: >
-          Comma-separated domain subset to sync (e.g. "international" or
-          "europe"). Leave empty for the full set (today's default behavior).
+          Comma-separated group subset to sync: international, europe,
+          america, asia, arabics, or local (all national servers, e.g. cz/pt).
+          Leave empty for the full set.
         required: false
         default: ''
 

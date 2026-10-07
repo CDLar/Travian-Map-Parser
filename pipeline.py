@@ -44,6 +44,8 @@ import psycopg2
 from psycopg2 import sql
 from dotenv import load_dotenv
 
+from discover_worlds import LOCAL_GROUP, REGIONAL_DOMAINS
+
 load_dotenv()
 
 # ---------------------------------------------------------------------------
@@ -234,6 +236,14 @@ def _domain_of(code: str) -> str:
     return m.group(0) if m else code
 
 
+def _group_of(code: str) -> str:
+    """The discovery group a world code belongs to: its regional domain, or
+    'local' for national servers ('cz1', 'pt20', ...) — mirrors
+    discover_worlds.group_of, which is what DOMAINS selects by."""
+    domain = _domain_of(code)
+    return domain if domain in REGIONAL_DOMAINS else LOCAL_GROUP
+
+
 def _compute_stale_codes(existing_codes: set[str], current_codes: set[str],
                           scoped_domains: set[str] | None) -> set[str]:
     """Pure: which existing world codes should be dropped.
@@ -245,7 +255,7 @@ def _compute_stale_codes(existing_codes: set[str], current_codes: set[str],
     whether it's actually still active."""
     candidates = existing_codes
     if scoped_domains is not None:
-        candidates = {c for c in existing_codes if _domain_of(c) in scoped_domains}
+        candidates = {c for c in existing_codes if _group_of(c) in scoped_domains}
     return {c for c in candidates if c not in current_codes}
 
 

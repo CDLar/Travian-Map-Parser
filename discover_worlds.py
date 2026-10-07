@@ -9,14 +9,17 @@ client-side (found via its startpage.*.js bundle: Config.lobby.host +
 past, current, and upcoming — each with start/end unix timestamps and a
 metadata block (speed, url, display name, type, domain).
 
-Kept: type == "normal" worlds in the enabled regions (see ALLOWED_DOMAINS),
-currently running (start has passed, end hasn't), not gated behind a
-registration key. ALLOWED_DOMAINS covers the full set: international,
-europe, america, asia, and arabics.
-Excluded: "LocalServer" (regional one-offs like Travian CZSK), "NYS"
-(New Year Special), "TTQ" (tournament qualifiers), "CW" (Community Week),
-"RoG" (Alpha/season-pass) — these are niche or key-gated event worlds
-rather than the main regional server groups.
+Kept, when currently running (start has passed, end hasn't) and not gated
+behind a registration key:
+  - type == "normal" worlds in the regional domains (REGIONAL_DOMAINS:
+    international, europe, america, asia, arabics), each its own group;
+  - type == "LocalServer" worlds (national servers like Travian CZSK, on
+    domains cz/si/pt/it/id/...), all lumped into the one "local" group so
+    new national domains are picked up without a code change.
+Excluded: "NYS" (New Year Special), "TTQ" (tournament qualifiers), "CW"
+(Community Week), "RoG" (Alpha/season-pass), "PTR" (test realm).
+
+Groups are what --domains (and the workflow's `domains` input) select by.
 
 Usage:
     python discover_worlds.py > worlds.json
@@ -33,8 +36,9 @@ import requests
 log = logging.getLogger(__name__)
 
 METADATA_URL = "https://lobby.legends.travian.com/api/metadata"
-ALLOWED_DOMAINS = {"international", "europe", "america", "asia", "arabics"}
-ALLOWED_TYPES = {"normal"}
+REGIONAL_DOMAINS = {"international", "europe", "america", "asia", "arabics"}
+LOCAL_GROUP = "local"
+ALLOWED_GROUPS = REGIONAL_DOMAINS | {LOCAL_GROUP}
 REQUEST_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -71,17 +75,23 @@ def is_active(entry: dict, now: int) -> bool:
     return True
 
 
-def discover(domains: set[str] = ALLOWED_DOMAINS) -> list[dict]:
+def group_of(domain: str | None, world_type: str | None) -> str | None:
+    """Which group a lobby entry belongs to, or None if it isn't tracked."""
+    if world_type == "normal" and domain in REGIONAL_DOMAINS:
+        return domain
+    if world_type == "LocalServer":
+        return LOCAL_GROUP
+    return None
+
+
+def discover(groups: set[str] = ALLOWED_GROUPS) -> list[dict]:
     entries = fetch_metadata()
     now = int(time.time())
     worlds = []
 
     for entry in entries:
-        domain = entry.get("domain")
         metadata = entry.get("metadata") or {}
-        if domain not in domains:
-            continue
-        if metadata.get("type") not in ALLOWED_TYPES:
+        if group_of(entry.get("domain"), metadata.get("type")) not in groups:
             continue
         if (entry.get("flags") or {}).get("registrationKeyRequired"):
             continue
@@ -113,22 +123,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", help="Write JSON to this file instead of stdout")
     parser.add_argument("--domains", help=(
-        "Comma-separated subset of domains to discover (e.g. 'international' "
-        "or 'europe'). Defaults to all of: " + ", ".join(sorted(ALLOWED_DOMAINS))
+        "Comma-separated subset of groups to discover (e.g. 'international' "
+        "or 'local'). Defaults to all of: " + ", ".join(sorted(ALLOWED_GROUPS))
     ))
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-    domains = ALLOWED_DOMAINS
+    groups = ALLOWED_GROUPS
     if args.domains:
-        domains = {d.strip() for d in args.domains.split(",") if d.strip()}
-        unknown = domains - ALLOWED_DOMAINS
+        groups = {d.strip() for d in args.domains.split(",") if d.strip()}
+        unknown = groups - ALLOWED_GROUPS
         if unknown:
-            raise SystemExit(f"ABORT: unknown domain(s) {sorted(unknown)}; "
-                              f"allowed: {sorted(ALLOWED_DOMAINS)}")
+            raise SystemExit(f"ABORT: unknown group(s) {sorted(unknown)}; "
+                              f"allowed: {sorted(ALLOWED_GROUPS)}")
 
-    worlds = discover(domains)
+    worlds = discover(groups)
     log.info("Discovered %d active world(s)", len(worlds))
 
     output = json.dumps(worlds, indent=2)

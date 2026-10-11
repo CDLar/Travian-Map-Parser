@@ -1,6 +1,7 @@
 import datetime
 
 import pipeline
+import reporting
 
 D = datetime.date
 
@@ -35,13 +36,21 @@ def test_parse_rows_types_and_indices():
 # ---------------------------------------------------------------------------
 # short-dump guard
 # ---------------------------------------------------------------------------
-def test_should_abort_short_dump():
-    assert pipeline._should_abort_short_dump(100, 1000) is True     # collapsed
-    assert pipeline._should_abort_short_dump(700, 1000) is False    # within tolerance
-    assert pipeline._should_abort_short_dump(599, 1000) is True     # just under 60%
-    assert pipeline._should_abort_short_dump(0, 0) is False         # first run, no baseline
-    assert pipeline._should_abort_short_dump(5, 0) is False         # no baseline
-    assert pipeline._should_abort_short_dump(5, None) is False      # never recorded
+def test_guard_verdict():
+    assert pipeline._guard_verdict(100, 1000) == ("abort", 0.1)      # collapsed
+    assert pipeline._guard_verdict(599, 1000)[0] == "abort"          # just under 60%
+    assert pipeline._guard_verdict(600, 1000)[0] == "warn"           # at the abort line
+    assert pipeline._guard_verdict(799, 1000)[0] == "warn"           # just under 80%
+    assert pipeline._guard_verdict(800, 1000)[0] == "ok"
+    assert pipeline._guard_verdict(1200, 1000) == ("ok", 1.2)        # growth is fine
+    assert pipeline._guard_verdict(5, 0) == ("no-baseline", None)
+    assert pipeline._guard_verdict(5, None) == ("no-baseline", None)  # never recorded
+
+
+def test_prune_is_unusual():
+    assert pipeline._prune_is_unusual(200, 1000, True) is True       # 16.7% of table
+    assert pipeline._prune_is_unusual(100, 1000, True) is False      # 9.1%
+    assert pipeline._prune_is_unusual(11471, 16291, False) is False  # first tracked sync
 
 
 # ---------------------------------------------------------------------------
@@ -194,3 +203,50 @@ def test_domain_scoped_run_with_no_missing_codes():
     current = {"international1"}
     stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"international"})
     assert stale == set()
+
+
+# ---------------------------------------------------------------------------
+# reporting
+# ---------------------------------------------------------------------------
+def test_annotation_escapes_newlines_and_title_separators():
+    line = reporting.format_annotation("error", "a: b, c", "50%\nnext")
+    assert line == "::error title=a%3A b%2C c::50%25%0Anext"
+
+
+def test_log_context_prefix():
+    reporting.set_log_context(world="int32", step="guard")
+    assert reporting.context_prefix() == "[int32/guard] "
+    reporting.set_log_context(step=None)
+    assert reporting.context_prefix() == "[int32] "
+    reporting.set_log_context(world=None)
+    assert reporting.context_prefix() == ""
+
+
+def _run_row(world, status="ok", **kw):
+    return {"world": world, "status": status, "rows_kept": 100, "ratio": 0.99,
+            "latest_written": 10, "latest_skipped": 90, "latest_pruned": 1,
+            "inactive_flagged": 5, "retries": 0, "duration_ms": 12_000, **kw}
+
+
+def test_problem_worlds_flags_failures_and_missing_records():
+    rows = [_run_row("a"), _run_row("b", "aborted"), _run_row("c", "failed")]
+    assert reporting.problem_worlds(rows, ["a", "b", "c", "d"]) == (["b", "c"], ["d"])
+
+
+def test_run_report_orders_problems_first_and_lists_drops():
+    rows = [
+        _run_row("int1"),
+        _run_row("int2", warnings="large prune"),
+        _run_row("int32", "aborted", reason="dump is 59% | truncated", failed_step="guard"),
+        {"world": "int10", "status": "dropped"},
+    ]
+    md = reporting.format_run_report(rows, ["int1", "int2", "int32", "int9"],
+                                     source="fallback", domains="international",
+                                     run_id="42", attempt="1")
+    table = [l for l in md.splitlines() if l.startswith("| ") and "World" not in l]
+    assert [l.split(" | ")[1] for l in table] == ["int32", "int2", "int1", "int9"]
+    assert "at `guard`: dump is 59% \\| truncated" in table[0]   # pipe escaped
+    assert "**2/4** worlds synced" in md
+    assert "Needs attention: int32, int9" in md
+    assert "stale-world cleanup was skipped" in md
+    assert "Dropped ended worlds: int10" in md

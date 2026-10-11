@@ -19,10 +19,12 @@ Usage:
     python pipeline.py                     # sync one world (env GAME_WORLD / SQL_URL / ...)
     python pipeline.py --bootstrap         # create tables + RLS policies for every world
     python pipeline.py --bootstrap --reset # additionally DROP+recreate the derived tables
+    python pipeline.py --report            # write this Actions run's report from sync_runs
 
 Environment variables:
     DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, SQL_URL, GAME_WORLD,
-    WORLD_LABEL, WORLD_SPEED, WORLDS_JSON (inline JSON array for --bootstrap)
+    WORLD_LABEL, WORLD_SPEED, WORLDS_JSON (inline JSON array for --bootstrap / --report),
+    WORLDS_SOURCE ("discovered" enables stale-world cleanup), DOMAINS
 """
 
 import os
@@ -36,6 +38,7 @@ import logging
 import argparse
 import datetime
 from collections import defaultdict
+from dataclasses import asdict, dataclass, field
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
@@ -45,6 +48,8 @@ from psycopg2 import sql
 from dotenv import load_dotenv
 
 from discover_worlds import LOCAL_GROUP, REGIONAL_DOMAINS
+from reporting import (annotate, current_step, format_run_report, install_log_context,
+                       problem_worlds, set_log_context, write_step_summary)
 
 load_dotenv()
 
@@ -68,7 +73,13 @@ MIN_TRACK_DAYS         = 3    # need this many snapshots before flagging inactiv
 
 # Bad-dump guard: refuse to sync if today's row count collapsed vs the previous
 # successful dump (known_worlds.last_row_count)
-MIN_ROW_RATIO = 0.6
+MIN_ROW_RATIO    = 0.6
+GUARD_WARN_RATIO = 0.8    # passes, but flagged — catches a slow slide toward the abort line
+
+# Pruning more than this share of village_latest in one sync is flagged
+PRUNE_WARN_RATIO = 0.10
+
+SYNC_RUNS_RETENTION_DAYS = 90
 
 # Retry / timeout tuning
 FETCH_MAX_RETRIES        = 3
@@ -90,11 +101,20 @@ NATAR_PLAYER_ID = "1"
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
+install_log_context()
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
+    format="%(asctime)s [%(levelname)s] %(ctx)s%(message)s",
 )
-log = logging.getLogger(__name__)
+log = logging.getLogger("pipeline")
+
+# Retries absorbed during this sync (fetch, DB connect, steps) — reported in sync_runs
+_retries = 0
+
+
+def _note_retry():
+    global _retries
+    _retries += 1
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +136,7 @@ def fetch_sql(url: str) -> str:
             if attempt < FETCH_MAX_RETRIES:
                 wait = FETCH_BASE_DELAY_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2)
                 log.warning(f"Fetch failed: {exc}. Retrying in {wait:.1f}s")
+                _note_retry()
                 time.sleep(wait)
     raise last_exc  # type: ignore[misc]
 
@@ -285,9 +306,11 @@ def cleanup_stale_worlds(cur, current_codes: set[str], scoped_domains: set[str] 
             cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(
                 sql.Identifier(f"{pref}_{code}")))
         cur.execute("DELETE FROM known_worlds WHERE code = %s", (code,))
-        log.info(f"  [cleanup] dropped stale world: {code}")
+        annotate("notice", f"Dropped ended world {code}",
+                 f"{code} is no longer in discovery; its tables and known_worlds row were deleted")
     if not stale:
         log.info("  [cleanup] no stale worlds found")
+    return stale
 
 
 def tune_autovacuum(cur, game_world: str):
@@ -331,6 +354,129 @@ def upsert_known_world(cur, game_world: str, sql_url: str, world_label: str | No
             last_row_count = EXCLUDED.last_row_count
     """, (game_world, base_url, display_name, speed, row_count))
     log.info(f"known_worlds: {game_world} -> {base_url} ({display_name}, x{speed}, {row_count:,} rows)")
+
+
+# ---------------------------------------------------------------------------
+# sync_runs — one row per world per sync attempt (plus 'dropped' rows from
+# cleanup). The audit trail behind the run report; no anon read policy, so
+# it stays private unless one is added.
+# ---------------------------------------------------------------------------
+@dataclass
+class SyncReport:
+    world: str
+    run_id: str | None = None
+    run_attempt: int | None = None
+    domains: str | None = None
+    status: str = "failed"          # ok | aborted | failed | dropped
+    reason: str | None = None
+    failed_step: str | None = None
+    warnings: list[str] = field(default_factory=list)
+    started_at: datetime.datetime | None = None
+    finished_at: datetime.datetime | None = None
+    duration_ms: int | None = None
+    rows_parsed: int | None = None
+    natars_filtered: int | None = None
+    rows_kept: int | None = None
+    baseline: int | None = None
+    ratio: float | None = None
+    latest_written: int | None = None
+    latest_skipped: int | None = None
+    latest_pruned: int | None = None
+    history_players: int | None = None
+    history_pruned: int | None = None
+    inactive_flagged: int | None = None
+    inactive_pruned: int | None = None
+    retries: int | None = None
+
+    def absorb(self, counts: dict | None):
+        for k, v in (counts or {}).items():
+            setattr(self, k, v)
+
+    def as_row(self) -> dict:
+        row = asdict(self)
+        row["warnings"] = "; ".join(self.warnings) or None
+        return row
+
+
+def _run_identity() -> dict:
+    attempt = os.getenv("GITHUB_RUN_ATTEMPT")
+    return {
+        "run_id": os.getenv("GITHUB_RUN_ID"),
+        "run_attempt": int(attempt) if attempt else None,
+        "domains": os.getenv("DOMAINS") or None,
+    }
+
+
+def ensure_sync_runs(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sync_runs (
+            id               BIGSERIAL PRIMARY KEY,
+            run_id           TEXT,
+            run_attempt      INTEGER,
+            world            TEXT NOT NULL,
+            domains          TEXT,
+            status           TEXT NOT NULL,
+            reason           TEXT,
+            failed_step      TEXT,
+            warnings         TEXT,
+            started_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+            finished_at      TIMESTAMPTZ,
+            duration_ms      INTEGER,
+            rows_parsed      INTEGER,
+            natars_filtered  INTEGER,
+            rows_kept        INTEGER,
+            baseline         INTEGER,
+            ratio            REAL,
+            latest_written   INTEGER,
+            latest_skipped   INTEGER,
+            latest_pruned    INTEGER,
+            history_players  INTEGER,
+            history_pruned   INTEGER,
+            inactive_flagged INTEGER,
+            inactive_pruned  INTEGER,
+            retries          INTEGER
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS sync_runs_world_idx ON sync_runs (world, started_at DESC)")
+    cur.execute("CREATE INDEX IF NOT EXISTS sync_runs_run_idx ON sync_runs (run_id)")
+    cur.execute("DELETE FROM sync_runs WHERE started_at < now() - make_interval(days => %s)",
+                (SYNC_RUNS_RETENTION_DAYS,))
+    if cur.rowcount:
+        log.info(f"  sync_runs: pruned {cur.rowcount} rows older than {SYNC_RUNS_RETENTION_DAYS} days")
+
+
+def insert_sync_run(cur, report: SyncReport):
+    row = report.as_row()
+    cols = list(row)
+    cur.execute(
+        sql.SQL("INSERT INTO sync_runs ({}) VALUES ({})").format(
+            sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+            sql.SQL(", ").join(sql.Placeholder() * len(cols)),
+        ),
+        [row[c] for c in cols],
+    )
+
+
+def _record_sync_run(conn, report: SyncReport):
+    """Best effort: a reporting failure is flagged but never fails the sync itself.
+    Returns the connection used (a fresh one if the sync's own was unusable)."""
+    last_exc = None
+    for fresh in (False, True):  # the sync's connection may be the thing that broke
+        try:
+            if fresh or conn is None or conn.closed:
+                conn = connect_with_retry(max_retries=2)
+                _configure_session(conn)
+            conn.rollback()
+            with conn.cursor() as cur:
+                insert_sync_run(cur, report)
+            conn.commit()
+            log.info(f"sync_runs: recorded status={report.status}")
+            return conn
+        except Exception as exc:
+            last_exc = exc
+    annotate("warning", f"{report.world}: sync_runs not recorded",
+             f"{type(last_exc).__name__}: {str(last_exc).strip()}")
+    return conn
 
 
 # ---------------------------------------------------------------------------
@@ -400,6 +546,8 @@ def upsert_village_latest(cur, game_world: str, today: datetime.date, rows: list
     log.info(f"village_latest_{game_world}: {written:,} written, "
              f"{len(staged) - written:,} unchanged-skipped (of {len(staged):,}), "
              f"pruned {departed} departed")
+    return {"latest_written": written, "latest_skipped": len(staged) - written,
+            "latest_pruned": departed}
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +586,7 @@ def upsert_population_history(cur, game_world: str, today: datetime.date, rows: 
     )
     log.info(f"village_population_history_{game_world}: +{len(staged):,} player-days, "
              f"pruned {cur.rowcount} older than {cutoff}")
+    return {"history_players": len(staged), "history_pruned": cur.rowcount}
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +707,7 @@ def recompute_village_inactive(cur, game_world: str, today: datetime.date, rows:
     log.info(f"village_inactive_{game_world}: {len(staged):,} villages, "
              f"{written:,} written, {len(staged) - written:,} unchanged-skipped, "
              f"{n_inactive:,} flagged inactive, pruned {departed} departed")
+    return {"inactive_flagged": n_inactive, "inactive_pruned": departed}
 
 
 # ---------------------------------------------------------------------------
@@ -574,38 +724,51 @@ def purge_natar_rows(cur, game_world: str):
             log.info(f"  purged {cur.rowcount} leftover Natar rows from {table}")
 
 
-def _should_abort_short_dump(n_today: int, baseline: int | None, ratio: float = MIN_ROW_RATIO) -> bool:
-    """baseline is the previous successful dump's row count; None/0 = no baseline yet."""
-    return bool(baseline) and n_today < ratio * baseline
+class DumpRejected(Exception):
+    """A safeguard refused today's dump; nothing was written."""
 
 
-def _assert_dump_sane(conn, game_world: str, n_today: int):
-    """Compare against the last dump's size, not village_latest's row count —
-    the table count can lag the dump and would lock a world out permanently."""
+def _guard_verdict(n_today: int, baseline: int | None) -> tuple[str, float | None]:
+    """Pure. baseline is the previous successful dump's row count (None/0 = none yet).
+    Returns (verdict, ratio): 'no-baseline', 'ok', 'warn' or 'abort'."""
+    if not baseline:
+        return "no-baseline", None
+    ratio = n_today / baseline
+    if ratio < MIN_ROW_RATIO:
+        return "abort", ratio
+    if ratio < GUARD_WARN_RATIO:
+        return "warn", ratio
+    return "ok", ratio
+
+
+def _prune_is_unusual(pruned: int, kept: int, had_baseline: bool) -> bool:
+    """Pure. A world's first tracked sync clears accumulated rows, so only flag
+    once there's a baseline."""
+    return had_baseline and pruned > PRUNE_WARN_RATIO * (kept + pruned)
+
+
+def _read_baseline(conn, game_world: str) -> int | None:
+    """The last successful dump's size. Compared against instead of village_latest's
+    row count — the table count can lag the dump and would lock a world out permanently."""
     with conn.cursor() as cur:
         cur.execute("SELECT to_regclass('public.known_worlds')")
         if cur.fetchone()[0] is None:
             conn.rollback()
-            return
+            return None
         cur.execute("SELECT last_row_count FROM known_worlds WHERE code = %s", (game_world,))
         row = cur.fetchone()
     conn.rollback()
-    baseline = row[0] if row else None
-    if _should_abort_short_dump(n_today, baseline):
-        raise SystemExit(
-            f"ABORT {game_world}: parsed {n_today:,} rows but the last dump had {baseline:,} "
-            f"(< {MIN_ROW_RATIO:.0%}); refusing to sync a likely-truncated dump."
-        )
+    return row[0] if row else None
 
 
 # ---------------------------------------------------------------------------
 # DB connect / session config / per-step retry
 # ---------------------------------------------------------------------------
-def connect_with_retry():
+def connect_with_retry(max_retries: int = DB_CONNECT_MAX_RETRIES):
     last_exc = None
-    for attempt in range(1, DB_CONNECT_MAX_RETRIES + 1):
+    for attempt in range(1, max_retries + 1):
         try:
-            log.info(f"Connecting to database (attempt {attempt}/{DB_CONNECT_MAX_RETRIES})...")
+            log.info(f"Connecting to database (attempt {attempt}/{max_retries})...")
             return psycopg2.connect(
                 host=CONFIG["db_host"],
                 port=CONFIG["db_port"],
@@ -617,9 +780,10 @@ def connect_with_retry():
             )
         except psycopg2.OperationalError as exc:
             last_exc = exc
-            if attempt < DB_CONNECT_MAX_RETRIES:
+            if attempt < max_retries:
                 wait = DB_CONNECT_BASE_DELAY_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2)
                 log.warning(f"DB connect failed: {exc}. Retrying in {wait:.1f}s")
+                _note_retry()
                 time.sleep(wait)
     raise last_exc
 
@@ -637,11 +801,14 @@ def run_step(name: str, conn, fn):
     """Run one write step in its own transaction, committing on success.
     Retries transient DB errors (timeouts, dropped connections); returns the
     (possibly reconnected) connection."""
+    set_log_context(step=name)
+    started = time.monotonic()
     for attempt in range(1, STEP_MAX_RETRIES + 1):
         try:
             with conn.cursor() as cur:
                 fn(cur)
             conn.commit()
+            log.info(f"step done in {time.monotonic() - started:.1f}s")
             return conn
         except (psycopg2.OperationalError, psycopg2.InterfaceError) as exc:
             try:
@@ -653,6 +820,7 @@ def run_step(name: str, conn, fn):
                 raise
             wait = STEP_BASE_DELAY_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2)
             log.warning(f"Step '{name}' attempt {attempt} failed ({exc}); retrying in {wait:.1f}s")
+            _note_retry()
             time.sleep(wait)
             if conn.closed:
                 conn = connect_with_retry()
@@ -677,6 +845,7 @@ def _load_worlds() -> list[dict]:
 
 
 def bootstrap(reset: bool):
+    set_log_context(world="bootstrap")
     worlds = _load_worlds()
     domains_raw = os.getenv("DOMAINS", "").strip()
     scoped_domains = {d.strip() for d in domains_raw.split(",") if d.strip()} or None
@@ -687,14 +856,22 @@ def bootstrap(reset: bool):
     try:
         with conn.cursor() as cur:
             ensure_known_worlds(cur)
+            ensure_sync_runs(cur)
             # Only a list discovered this run proves a world has ended — the
             # committed worlds.json fallback can predate newer worlds, which
             # cleanup would then mistake for stale and drop.
-            if os.getenv("WORLDS_SOURCE") == "discovered":
-                cleanup_stale_worlds(cur, {w["name"] for w in worlds}, scoped_domains)
+            source = os.getenv("WORLDS_SOURCE")
+            if source == "discovered":
+                stale = cleanup_stale_worlds(cur, {w["name"] for w in worlds}, scoped_domains)
+                now = datetime.datetime.now(datetime.timezone.utc)
+                for code in sorted(stale):
+                    insert_sync_run(cur, SyncReport(
+                        world=code, status="dropped", started_at=now, finished_at=now,
+                        reason="no longer in discovery; tables dropped", **_run_identity()))
             else:
-                log.warning("  [cleanup] skipped: world list is not from a fresh discovery "
-                            f"(WORLDS_SOURCE={os.getenv('WORLDS_SOURCE') or 'unset'})")
+                annotate("warning", "Stale-world cleanup skipped",
+                         f"world list is not from a fresh discovery (WORLDS_SOURCE={source or 'unset'}); "
+                         "no world tables were dropped")
             for w in worlds:
                 gw = w["name"]
                 if reset:
@@ -712,6 +889,143 @@ def bootstrap(reset: bool):
 
 
 # ---------------------------------------------------------------------------
+# Run report — one summary table for the whole Actions run
+# ---------------------------------------------------------------------------
+def report_run():
+    set_log_context(world="report")
+    run_id = os.getenv("GITHUB_RUN_ID")
+    if not run_id:
+        raise SystemExit("ABORT: --report needs GITHUB_RUN_ID (it reports on one Actions run)")
+    expected = [w["name"] for w in json.loads(os.getenv("WORLDS_JSON") or "[]")]
+    conn = connect_with_retry()
+    try:
+        with conn.cursor() as cur:
+            # Latest attempt per world, so a re-run of failed jobs shows the outcome
+            cur.execute("""
+                SELECT DISTINCT ON (world) *
+                FROM sync_runs WHERE run_id = %s
+                ORDER BY world, started_at DESC
+            """, (run_id,))
+            names = [d[0] for d in cur.description]
+            rows = [dict(zip(names, r)) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+    write_step_summary(format_run_report(
+        rows, expected, source=os.getenv("WORLDS_SOURCE"), domains=os.getenv("DOMAINS"),
+        run_id=run_id, attempt=os.getenv("GITHUB_RUN_ATTEMPT")))
+    bad, missing = problem_worlds([r for r in rows if r["status"] != "dropped"], expected)
+    if bad or missing:
+        annotate("error", f"{len(bad) + len(missing)} world(s) did not sync",
+                 ", ".join(bad + missing) + " — see the run summary")
+    else:
+        log.info(f"All {len(expected)} worlds synced")
+
+
+# ---------------------------------------------------------------------------
+# Sync one world
+# ---------------------------------------------------------------------------
+def sync_world():
+    global _retries
+    _retries = 0
+    game_world  = os.getenv("GAME_WORLD", "eu9")
+    world_label = os.getenv("WORLD_LABEL") or None
+    world_speed = int(os.getenv("WORLD_SPEED", "1"))
+    today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
+    set_log_context(world=game_world)
+
+    report = SyncReport(world=game_world,
+                        started_at=datetime.datetime.now(datetime.timezone.utc),
+                        **_run_identity())
+    started = time.monotonic()
+    conn = None
+    try:
+        set_log_context(step="fetch")
+        sql_text = fetch_sql(CONFIG["sql_url"])
+        set_log_context(step="parse")
+        rows = parse_rows(sql_text)
+        report.rows_parsed = len(rows)
+        if not rows:
+            raise DumpRejected("no rows parsed — check the URL or file format")
+
+        rows = [r for r in rows if r[6] != NATAR_PLAYER_ID]
+        report.natars_filtered = report.rows_parsed - len(rows)
+        report.rows_kept = len(rows)
+        log.info(f"Filtered out {report.natars_filtered:,} Natar villages ({len(rows):,} remain)")
+        log.info(f"World: {game_world}  Date: {today}  Rows: {len(rows):,}")
+
+        set_log_context(step="connect")
+        conn = connect_with_retry()
+        _configure_session(conn)
+        conn = run_step("ensure_schema", conn,
+                        lambda cur: ensure_schema(cur, game_world))
+        conn = run_step("purge_natars", conn,
+                        lambda cur: purge_natar_rows(cur, game_world))
+
+        set_log_context(step="guard")
+        report.baseline = _read_baseline(conn, game_world)
+        verdict, report.ratio = _guard_verdict(len(rows), report.baseline)
+        if verdict == "no-baseline":
+            log.info(f"guard: {len(rows):,} rows, no previous dump recorded → first tracked sync, not checked")
+        else:
+            log.info(f"guard: {len(rows):,} rows vs last {report.baseline:,} ({report.ratio:.1%}) → {verdict}")
+        if verdict == "abort":
+            raise DumpRejected(
+                f"dump has {len(rows):,} rows vs {report.baseline:,} last sync ({report.ratio:.1%}, "
+                f"abort below {MIN_ROW_RATIO:.0%}); likely truncated — nothing written")
+        if verdict == "warn":
+            msg = (f"dump is {report.ratio:.1%} of last sync ({len(rows):,} vs {report.baseline:,}); "
+                   f"aborts below {MIN_ROW_RATIO:.0%}")
+            report.warnings.append(msg)
+            annotate("warning", f"{game_world}: dump size dropped", msg)
+
+        conn = run_step("village_latest", conn,
+                        lambda cur: report.absorb(upsert_village_latest(cur, game_world, today, rows)))
+        if _prune_is_unusual(report.latest_pruned, len(rows), report.baseline is not None):
+            msg = (f"pruned {report.latest_pruned:,} villages "
+                   f"({report.latest_pruned / (len(rows) + report.latest_pruned):.1%} of the table) — "
+                   f"real churn, or a partial dump that passed the guard")
+            report.warnings.append(msg)
+            annotate("warning", f"{game_world}: large prune", msg)
+        conn = run_step("population_history", conn,
+                        lambda cur: report.absorb(upsert_population_history(cur, game_world, today, rows)))
+        conn = run_step("village_inactive", conn,
+                        lambda cur: report.absorb(recompute_village_inactive(cur, game_world, today, rows)))
+        conn = run_step("known_worlds", conn,
+                        lambda cur: upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed,
+                                                       len(rows)))
+        set_log_context(step=None)
+        report.status = "ok"
+        log.info(f"Pipeline complete for {game_world}")
+    except DumpRejected as exc:
+        report.status, report.reason, report.failed_step = "aborted", str(exc), current_step()
+        annotate("error", f"{game_world}: sync aborted by safeguard", str(exc))
+    except Exception as exc:
+        report.status, report.failed_step = "failed", current_step()
+        report.reason = f"{type(exc).__name__}: {str(exc).strip()}"
+        log.exception(f"sync failed at step '{report.failed_step}'")
+        counts = ", ".join(f"{k}={v:,}" for k, v in (("parsed", report.rows_parsed),
+                                                     ("kept", report.rows_kept),
+                                                     ("baseline", report.baseline)) if v is not None)
+        annotate("error", f"{game_world}: sync failed at {report.failed_step}",
+                 report.reason + (f" ({counts})" if counts else ""))
+    finally:
+        set_log_context(step="record")
+        report.retries = _retries
+        report.finished_at = datetime.datetime.now(datetime.timezone.utc)
+        report.duration_ms = int((time.monotonic() - started) * 1000)
+        conn = _record_sync_run(conn, report)
+        set_log_context(step=None)
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
+    if report.status != "ok":
+        raise SystemExit(1)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 def _parse_args():
@@ -720,6 +1034,8 @@ def _parse_args():
                    help="create tables + RLS policies for every world, then exit")
     p.add_argument("--reset", action="store_true",
                    help="with --bootstrap: DROP+recreate village_inactive / population_history")
+    p.add_argument("--report", action="store_true",
+                   help="write this Actions run's summary table from sync_runs, then exit")
     return p.parse_args()
 
 
@@ -727,47 +1043,17 @@ def run():
     args = _parse_args()
     if args.bootstrap:
         bootstrap(reset=args.reset)
-        return
-
-    sql_text = fetch_sql(CONFIG["sql_url"])
-    rows = parse_rows(sql_text)
-    if not rows:
-        raise SystemExit("ABORT: no rows parsed — check the URL or file format.")
-
-    n_before = len(rows)
-    rows = [r for r in rows if r[6] != NATAR_PLAYER_ID]
-    log.info(f"Filtered out {n_before - len(rows):,} Natar villages ({len(rows):,} remain)")
-
-    game_world  = os.getenv("GAME_WORLD", "eu9")
-    world_label = os.getenv("WORLD_LABEL") or None
-    world_speed = int(os.getenv("WORLD_SPEED", "1"))
-    today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
-    log.info(f"World: {game_world}  Date: {today}  Rows: {len(rows):,}")
-
-    conn = connect_with_retry()
-    _configure_session(conn)
-    try:
-        conn = run_step("ensure_schema", conn,
-                        lambda cur: ensure_schema(cur, game_world))
-        conn = run_step("purge_natars", conn,
-                        lambda cur: purge_natar_rows(cur, game_world))
-        _assert_dump_sane(conn, game_world, len(rows))
-        conn = run_step("village_latest", conn,
-                        lambda cur: upsert_village_latest(cur, game_world, today, rows))
-        conn = run_step("population_history", conn,
-                        lambda cur: upsert_population_history(cur, game_world, today, rows))
-        conn = run_step("village_inactive", conn,
-                        lambda cur: recompute_village_inactive(cur, game_world, today, rows))
-        conn = run_step("known_worlds", conn,
-                        lambda cur: upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed,
-                                                       len(rows)))
-        log.info(f"Pipeline complete for {game_world}")
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+    elif args.report:
+        report_run()
+    else:
+        sync_world()
 
 
 if __name__ == "__main__":
-    run()
+    try:
+        run()
+    except Exception as exc:
+        # sync_world reports its own failures; this catches bootstrap / report
+        log.exception("pipeline crashed")
+        annotate("error", "Pipeline crashed", f"{type(exc).__name__}: {exc}")
+        raise SystemExit(1)

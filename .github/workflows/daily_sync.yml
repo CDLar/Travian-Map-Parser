@@ -30,7 +30,14 @@ jobs:
           if [ -n "${{ inputs.domains }}" ]; then
             DOMAINS_ARG="--domains ${{ inputs.domains }}"
           fi
-          python discover_worlds.py --out worlds.discovered.json $DOMAINS_ARG || echo "Discovery failed, falling back to worlds.json"
+          if python discover_worlds.py --out worlds.discovered.json $DOMAINS_ARG 2> discovery.log; then
+            cat discovery.log >&2
+          else
+            cat discovery.log >&2
+            REASON=$(grep -v '^[[:space:]]*$' discovery.log | tail -n 1)
+            rm -f worlds.discovered.json
+            echo "::warning title=World discovery failed::${REASON:-unknown error} — falling back to the committed worlds.json; stale-world cleanup will be skipped"
+          fi
       - id: set-matrix
         run: |
           if [ -s worlds.discovered.json ]; then
@@ -97,6 +104,7 @@ jobs:
       - run: python pipeline.py
         env:
           GAME_WORLD: ${{ matrix.name }}
+          DOMAINS:    ${{ inputs.domains }}
           SQL_URL:    ${{ matrix.url }}
           WORLD_LABEL: ${{ matrix.label }}
           WORLD_SPEED: ${{ matrix.speed }}
@@ -105,3 +113,28 @@ jobs:
           DB_NAME:     ${{ secrets.DB_NAME }}
           DB_USER:     ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+
+  # One summary table for the whole run, built from the sync_runs rows each
+  # world's job recorded. Runs even when sync jobs failed — that's the point.
+  report:
+    needs: [setup, sync]
+    if: always() && needs.setup.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: parser
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install psycopg2-binary requests python-dotenv
+      - run: python pipeline.py --report
+        env:
+          WORLDS_JSON:   ${{ needs.setup.outputs.matrix }}
+          WORLDS_SOURCE: ${{ needs.setup.outputs.worlds_source }}
+          DOMAINS:       ${{ inputs.domains }}
+          DB_HOST:       ${{ secrets.DB_HOST }}
+          DB_PORT:       ${{ secrets.DB_PORT }}
+          DB_NAME:       ${{ secrets.DB_NAME }}
+          DB_USER:       ${{ secrets.DB_USER }}
+          DB_PASSWORD:   ${{ secrets.DB_PASSWORD }}

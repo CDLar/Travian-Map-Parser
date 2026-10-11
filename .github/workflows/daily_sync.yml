@@ -19,8 +19,8 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       worlds_source: ${{ steps.set-matrix.outputs.source }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install requests
@@ -69,8 +69,8 @@ jobs:
     timeout-minutes: 15
     environment: parser
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install psycopg2-binary requests python-dotenv
@@ -96,8 +96,8 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install psycopg2-binary requests python-dotenv
@@ -123,8 +123,8 @@ jobs:
     timeout-minutes: 10
     environment: parser
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install psycopg2-binary requests python-dotenv

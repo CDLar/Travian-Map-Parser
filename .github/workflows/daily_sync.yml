@@ -17,6 +17,7 @@ jobs:
       contents: write
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      worlds_source: ${{ steps.set-matrix.outputs.source }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,8 +35,10 @@ jobs:
         run: |
           if [ -s worlds.discovered.json ]; then
             echo "matrix=$(jq -c . worlds.discovered.json)" >> $GITHUB_OUTPUT
+            echo "source=discovered" >> $GITHUB_OUTPUT
           else
             echo "matrix=$(jq -c . worlds.json)" >> $GITHUB_OUTPUT
+            echo "source=fallback" >> $GITHUB_OUTPUT
           fi
       - name: Persist discovered worlds as the new fallback
         # Skipped for a domain-scoped run — its output is a partial world
@@ -67,6 +70,7 @@ jobs:
       - run: python pipeline.py --bootstrap
         env:
           WORLDS_JSON: ${{ needs.setup.outputs.matrix }}
+          WORLDS_SOURCE: ${{ needs.setup.outputs.worlds_source }}
           DOMAINS:     ${{ inputs.domains }}
           DB_HOST:     ${{ secrets.DB_HOST }}
           DB_PORT:     ${{ secrets.DB_PORT }}

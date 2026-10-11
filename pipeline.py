@@ -687,7 +687,14 @@ def bootstrap(reset: bool):
     try:
         with conn.cursor() as cur:
             ensure_known_worlds(cur)
-            cleanup_stale_worlds(cur, {w["name"] for w in worlds}, scoped_domains)
+            # Only a list discovered this run proves a world has ended — the
+            # committed worlds.json fallback can predate newer worlds, which
+            # cleanup would then mistake for stale and drop.
+            if os.getenv("WORLDS_SOURCE") == "discovered":
+                cleanup_stale_worlds(cur, {w["name"] for w in worlds}, scoped_domains)
+            else:
+                log.warning("  [cleanup] skipped: world list is not from a fresh discovery "
+                            f"(WORLDS_SOURCE={os.getenv('WORLDS_SOURCE') or 'unset'})")
             for w in worlds:
                 gw = w["name"]
                 if reset:

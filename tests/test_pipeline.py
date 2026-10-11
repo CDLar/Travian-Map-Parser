@@ -41,6 +41,7 @@ def test_should_abort_short_dump():
     assert pipeline._should_abort_short_dump(599, 1000) is True     # just under 60%
     assert pipeline._should_abort_short_dump(0, 0) is False         # first run, no baseline
     assert pipeline._should_abort_short_dump(5, 0) is False         # no baseline
+    assert pipeline._should_abort_short_dump(5, None) is False      # never recorded
 
 
 # ---------------------------------------------------------------------------

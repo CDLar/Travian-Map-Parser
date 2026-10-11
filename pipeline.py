@@ -66,7 +66,8 @@ HISTORY_RETENTION_DAYS = 7    # matches WINDOW_DAYS exactly: prune runs before r
                                # reads, so retention == window loses zero data (see run())
 MIN_TRACK_DAYS         = 3    # need this many snapshots before flagging inactive
 
-# Bad-dump guard: refuse to sync if today's row count collapsed vs the table
+# Bad-dump guard: refuse to sync if today's row count collapsed vs the previous
+# successful dump (known_worlds.last_row_count)
 MIN_ROW_RATIO = 0.6
 
 # Retry / timeout tuning
@@ -309,24 +310,27 @@ def ensure_known_worlds(cur):
     """)
     cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS speed INTEGER NOT NULL DEFAULT 1")
     cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS tribe_set INTEGER NOT NULL DEFAULT 3")
+    cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS last_row_count INTEGER")
     ensure_rls_policy(cur, "known_worlds")
 
 
-def upsert_known_world(cur, game_world: str, sql_url: str, world_label: str | None, speed: int):
+def upsert_known_world(cur, game_world: str, sql_url: str, world_label: str | None, speed: int,
+                       row_count: int):
     ensure_known_worlds(cur)
     parsed = urlparse(sql_url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     display_name = world_label or game_world
     cur.execute("""
-        INSERT INTO known_worlds (code, base_url, display_name, speed, last_synced_at)
-        VALUES (%s, %s, %s, %s, now())
+        INSERT INTO known_worlds (code, base_url, display_name, speed, last_synced_at, last_row_count)
+        VALUES (%s, %s, %s, %s, now(), %s)
         ON CONFLICT (code) DO UPDATE SET
             base_url = EXCLUDED.base_url,
             display_name = EXCLUDED.display_name,
             speed = EXCLUDED.speed,
-            last_synced_at = EXCLUDED.last_synced_at
-    """, (game_world, base_url, display_name, speed))
-    log.info(f"known_worlds: {game_world} -> {base_url} ({display_name}, x{speed})")
+            last_synced_at = EXCLUDED.last_synced_at,
+            last_row_count = EXCLUDED.last_row_count
+    """, (game_world, base_url, display_name, speed, row_count))
+    log.info(f"known_worlds: {game_world} -> {base_url} ({display_name}, x{speed}, {row_count:,} rows)")
 
 
 # ---------------------------------------------------------------------------
@@ -386,8 +390,16 @@ def upsert_village_latest(cur, game_world: str, today: datetime.date, rows: list
                EXCLUDED.region, EXCLUDED.is_capital)
     """).format(tbl=sql.Identifier(table)))
     written = cur.rowcount
+    # Villages gone from today's dump (destroyed, deleted accounts) — without
+    # this the table only grows and drifts away from the real map.
+    cur.execute(sql.SQL("""
+        DELETE FROM {tbl} d
+        WHERE NOT EXISTS (SELECT 1 FROM _stg_latest s WHERE s.village_id = d.village_id)
+    """).format(tbl=sql.Identifier(table)))
+    departed = cur.rowcount
     log.info(f"village_latest_{game_world}: {written:,} written, "
-             f"{len(staged) - written:,} unchanged-skipped (of {len(staged):,})")
+             f"{len(staged) - written:,} unchanged-skipped (of {len(staged):,}), "
+             f"pruned {departed} departed")
 
 
 # ---------------------------------------------------------------------------
@@ -562,23 +574,26 @@ def purge_natar_rows(cur, game_world: str):
             log.info(f"  purged {cur.rowcount} leftover Natar rows from {table}")
 
 
-def _should_abort_short_dump(n_today: int, existing: int, ratio: float = MIN_ROW_RATIO) -> bool:
-    return existing > 0 and n_today < ratio * existing
+def _should_abort_short_dump(n_today: int, baseline: int | None, ratio: float = MIN_ROW_RATIO) -> bool:
+    """baseline is the previous successful dump's row count; None/0 = no baseline yet."""
+    return bool(baseline) and n_today < ratio * baseline
 
 
 def _assert_dump_sane(conn, game_world: str, n_today: int):
-    table = f"village_latest_{game_world}"
+    """Compare against the last dump's size, not village_latest's row count —
+    the table count can lag the dump and would lock a world out permanently."""
     with conn.cursor() as cur:
-        cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
+        cur.execute("SELECT to_regclass('public.known_worlds')")
         if cur.fetchone()[0] is None:
             conn.rollback()
             return
-        cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table)))
-        existing = cur.fetchone()[0]
+        cur.execute("SELECT last_row_count FROM known_worlds WHERE code = %s", (game_world,))
+        row = cur.fetchone()
     conn.rollback()
-    if _should_abort_short_dump(n_today, existing):
+    baseline = row[0] if row else None
+    if _should_abort_short_dump(n_today, baseline):
         raise SystemExit(
-            f"ABORT {game_world}: parsed {n_today:,} rows but {table} has {existing:,} "
+            f"ABORT {game_world}: parsed {n_today:,} rows but the last dump had {baseline:,} "
             f"(< {MIN_ROW_RATIO:.0%}); refusing to sync a likely-truncated dump."
         )
 
@@ -737,7 +752,8 @@ def run():
         conn = run_step("village_inactive", conn,
                         lambda cur: recompute_village_inactive(cur, game_world, today, rows))
         conn = run_step("known_worlds", conn,
-                        lambda cur: upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed))
+                        lambda cur: upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed,
+                                                       len(rows)))
         log.info(f"Pipeline complete for {game_world}")
     finally:
         try:

@@ -6,6 +6,18 @@
     "speed": 1
   },
   {
+    "name": "america10",
+    "url": "https://ts10.x1.america.travian.com/map.sql",
+    "label": "America 10",
+    "speed": 1
+  },
+  {
+    "name": "america20",
+    "url": "https://ts20.x2.america.travian.com/map.sql",
+    "label": "America 20",
+    "speed": 2
+  },
+  {
     "name": "america31",
     "url": "https://ts31.x3.america.travian.com/map.sql",
     "label": "America 31",
@@ -16,12 +28,6 @@
     "url": "https://ts5.x1.america.travian.com/map.sql",
     "label": "America 5",
     "speed": 1
-  },
-  {
-    "name": "america50",
-    "url": "https://ts50.x5.america.travian.com/map.sql",
-    "label": "America 50",
-    "speed": 5
   },
   {
     "name": "america6",

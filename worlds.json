@@ -234,15 +234,15 @@
     "speed": 1
   },
   {
-    "name": "international10",
-    "url": "https://ts10.x1.international.travian.com/map.sql",
-    "label": "International 10",
-    "speed": 1
-  },
-  {
     "name": "international11",
     "url": "https://ts11.x1.international.travian.com/map.sql",
     "label": "International 11",
+    "speed": 1
+  },
+  {
+    "name": "international12",
+    "url": "https://ts12.x1.international.travian.com/map.sql",
+    "label": "International 12",
     "speed": 1
   },
   {
@@ -264,15 +264,15 @@
     "speed": 1
   },
   {
-    "name": "international31",
-    "url": "https://ts31.x3.international.travian.com/map.sql",
-    "label": "International 31",
-    "speed": 3
-  },
-  {
     "name": "international32",
     "url": "https://ts32.x3.international.travian.com/map.sql",
     "label": "International 32",
+    "speed": 3
+  },
+  {
+    "name": "international33",
+    "url": "https://ts33.x3.international.travian.com/map.sql",
+    "label": "International 33",
     "speed": 3
   },
   {

@@ -1,5 +1,6 @@
 import datetime
 
+import discover_worlds
 import pipeline
 import reporting
 
@@ -250,3 +251,30 @@ def test_run_report_orders_problems_first_and_lists_drops():
     assert "Needs attention: int32, int9" in md
     assert "stale-world cleanup was skipped" in md
     assert "Dropped ended worlds: int10" in md
+
+
+# ---------------------------------------------------------------------------
+# worlds.json merge (region-scoped discovery)
+# ---------------------------------------------------------------------------
+def _w(name):
+    return {"name": name, "url": f"https://{name}/map.sql", "label": name, "speed": 1}
+
+
+def test_merge_replaces_only_the_scoped_group():
+    existing = [_w("asia1"), _w("asia2"), _w("cz1"), _w("europe3")]
+    discovered = [_w("asia2"), _w("asia9")]            # asia1 ended, asia9 is new
+    merged = discover_worlds.merge_worlds(existing, discovered, {"asia"})
+    assert [w["name"] for w in merged] == ["asia2", "asia9", "cz1", "europe3"]
+
+
+def test_merge_local_group_keeps_regional_worlds():
+    existing = [_w("cz1"), _w("pt20"), _w("europe3")]
+    merged = discover_worlds.merge_worlds(existing, [_w("it30")], {"local"})
+    assert [w["name"] for w in merged] == ["europe3", "it30"]
+
+
+def test_merge_all_groups_is_a_full_replace():
+    existing = [_w("asia1"), _w("cz1")]
+    merged = discover_worlds.merge_worlds(existing, [_w("europe3")],
+                                          discover_worlds.ALLOWED_GROUPS)
+    assert [w["name"] for w in merged] == ["europe3"]

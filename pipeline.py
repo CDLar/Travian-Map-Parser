@@ -47,7 +47,7 @@ import psycopg2
 from psycopg2 import sql
 from dotenv import load_dotenv
 
-from discover_worlds import LOCAL_GROUP, REGIONAL_DOMAINS
+from discover_worlds import group_of_code
 from reporting import (annotate, current_step, format_run_report, install_log_context,
                        problem_worlds, set_log_context, write_step_summary)
 
@@ -260,10 +260,9 @@ def _domain_of(code: str) -> str:
 
 def _group_of(code: str) -> str:
     """The discovery group a world code belongs to: its regional domain, or
-    'local' for national servers ('cz1', 'pt20', ...) — mirrors
-    discover_worlds.group_of, which is what DOMAINS selects by."""
-    domain = _domain_of(code)
-    return domain if domain in REGIONAL_DOMAINS else LOCAL_GROUP
+    'local' for national servers ('cz1', 'pt20', ...) — the same grouping
+    DOMAINS selects by and worlds.json is merged by."""
+    return group_of_code(code)
 
 
 def _compute_stale_codes(existing_codes: set[str], current_codes: set[str],

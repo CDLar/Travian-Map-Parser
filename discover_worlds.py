@@ -24,11 +24,15 @@ Groups are what --domains (and the workflow's `domains` input) select by.
 Usage:
     python discover_worlds.py > worlds.json
     python discover_worlds.py --out worlds.json
+    python discover_worlds.py --merge worlds.discovered.json --into worlds.json --domains asia
+        # no fetch: replace only the asia entries of worlds.json with the
+        # discovered ones, keeping every other group's entries as they are
 """
 
 import argparse
 import json
 import logging
+import re
 import time
 
 import requests
@@ -84,6 +88,22 @@ def group_of(domain: str | None, world_type: str | None) -> str | None:
     return None
 
 
+def group_of_code(code: str) -> str:
+    """The group a world code belongs to: its regional domain prefix
+    ('europe12' -> 'europe'), else 'local' for national servers ('cz1')."""
+    m = re.match(r"^[a-z]+", code)
+    domain = m.group(0) if m else code
+    return domain if domain in REGIONAL_DOMAINS else LOCAL_GROUP
+
+
+def merge_worlds(existing: list[dict], discovered: list[dict], groups: set[str]) -> list[dict]:
+    """Pure. Replace the entries of `groups` in `existing` with `discovered`;
+    entries of every other group are kept untouched. A region-scoped run only
+    sees its own groups, so it must never drop anyone else's worlds."""
+    kept = [w for w in existing if group_of_code(w["name"]) not in groups]
+    return sorted(kept + discovered, key=lambda w: w["name"])
+
+
 def discover(groups: set[str] = ALLOWED_GROUPS) -> list[dict]:
     entries = fetch_metadata()
     now = int(time.time())
@@ -122,6 +142,10 @@ def discover(groups: set[str] = ALLOWED_GROUPS) -> list[dict]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", help="Write JSON to this file instead of stdout")
+    parser.add_argument("--merge", metavar="DISCOVERED",
+                        help="merge this discovered list into --into instead of fetching")
+    parser.add_argument("--into", metavar="WORLDS_JSON",
+                        help="with --merge: the full world list to update in place")
     parser.add_argument("--domains", help=(
         "Comma-separated subset of groups to discover (e.g. 'international' "
         "or 'local'). Defaults to all of: " + ", ".join(sorted(ALLOWED_GROUPS))
@@ -137,6 +161,20 @@ def main():
         if unknown:
             raise SystemExit(f"ABORT: unknown group(s) {sorted(unknown)}; "
                               f"allowed: {sorted(ALLOWED_GROUPS)}")
+
+    if args.merge:
+        if not args.into:
+            raise SystemExit("ABORT: --merge needs --into")
+        with open(args.merge, encoding="utf-8") as f:
+            discovered = json.load(f)
+        with open(args.into, encoding="utf-8") as f:
+            existing = json.load(f)
+        merged = merge_worlds(existing, discovered, groups)
+        with open(args.into, "w", encoding="utf-8") as f:
+            f.write(json.dumps(merged, indent=2) + "\n")
+        log.info("Merged %d discovered world(s) for %s into %s (%d total)",
+                 len(discovered), ", ".join(sorted(groups)), args.into, len(merged))
+        return
 
     worlds = discover(groups)
     log.info("Discovered %d active world(s)", len(worlds))

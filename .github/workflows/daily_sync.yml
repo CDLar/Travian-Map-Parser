@@ -47,21 +47,42 @@ jobs:
             echo "matrix=$(jq -c . worlds.json)" >> $GITHUB_OUTPUT
             echo "source=fallback" >> $GITHUB_OUTPUT
           fi
-      - name: Persist discovered worlds as the new fallback
-        # Skipped for a domain-scoped run — its output is a partial world
-        # list and must not overwrite the full committed fallback.
-        if: success() && inputs.domains == ''
+      - name: Merge discovered worlds into the committed fallback
+        # Each region's run replaces only its own entries in worlds.json, so
+        # the fallback stays current without an all-region run. Region runs
+        # can overlap (europe + asia both start at 00:30), so a rejected push
+        # re-applies the merge on top of the latest main and retries. Never
+        # fails the run — the fallback is a convenience, not the sync.
+        if: success()
+        continue-on-error: true
+        env:
+          DOMAINS: ${{ inputs.domains }}
         run: |
-          if [ -s worlds.discovered.json ] && ! diff -q worlds.discovered.json worlds.json > /dev/null 2>&1; then
-            cp worlds.discovered.json worlds.json
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add worlds.json
-            git commit -m "Auto-update worlds.json from discovery [skip ci]"
-            git push
-          else
-            echo "worlds.json already up to date"
+          if [ ! -s worlds.discovered.json ]; then
+            echo "Discovery didn't produce a list; worlds.json left as is"
+            exit 0
           fi
+          DOMAINS_ARG=""
+          if [ -n "$DOMAINS" ]; then DOMAINS_ARG="--domains $DOMAINS"; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch -q origin main && git reset -q --hard origin/main
+            python discover_worlds.py --merge worlds.discovered.json --into worlds.json $DOMAINS_ARG
+            if git diff --quiet -- worlds.json; then
+              echo "worlds.json already up to date"
+              exit 0
+            fi
+            git add worlds.json
+            git commit -q -m "Auto-update worlds.json from ${DOMAINS:-all groups} discovery [skip ci]"
+            if git push -q origin HEAD:main; then
+              echo "worlds.json updated for ${DOMAINS:-all groups}"
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt/3); retrying on the latest main"
+            sleep $((attempt * 5))
+          done
+          echo "::warning title=worlds.json not updated::push kept being rejected; the fallback list will catch up on a later run"
 
   bootstrap:
     needs: setup

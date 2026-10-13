@@ -162,12 +162,6 @@
     "speed": 1
   },
   {
-    "name": "europe1",
-    "url": "https://ts1.x1.europe.travian.com/map.sql",
-    "label": "Europe 1",
-    "speed": 1
-  },
-  {
     "name": "europe11",
     "url": "https://ts11.x1.europe.travian.com/map.sql",
     "label": "Europe 11",
@@ -186,21 +180,15 @@
     "speed": 1
   },
   {
-    "name": "europe20",
-    "url": "https://ts20.x2.europe.travian.com/map.sql",
-    "label": "Europe 20",
-    "speed": 2
-  },
-  {
     "name": "europe3",
     "url": "https://ts3.x1.europe.travian.com/map.sql",
     "label": "Europe 3",
     "speed": 1
   },
   {
-    "name": "europe31",
-    "url": "https://ts31.x3.europe.travian.com/map.sql",
-    "label": "Europe 31",
+    "name": "europe32",
+    "url": "https://ts32.x3.europe.travian.com/map.sql",
+    "label": "Europe 32",
     "speed": 3
   },
   {
@@ -216,9 +204,21 @@
     "speed": 1
   },
   {
+    "name": "europe50",
+    "url": "https://ts50.x5.europe.travian.com/map.sql",
+    "label": "Europe 50",
+    "speed": 5
+  },
+  {
     "name": "europe6",
     "url": "https://ts6.x1.europe.travian.com/map.sql",
     "label": "Europe 6",
+    "speed": 1
+  },
+  {
+    "name": "europe7",
+    "url": "https://ts7.x1.europe.travian.com/map.sql",
+    "label": "Europe 7",
     "speed": 1
   },
   {

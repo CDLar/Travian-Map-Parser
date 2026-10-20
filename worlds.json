@@ -282,6 +282,12 @@
     "speed": 1
   },
   {
+    "name": "international6",
+    "url": "https://ts6.x1.international.travian.com/map.sql",
+    "label": "International 6",
+    "speed": 1
+  },
+  {
     "name": "it30",
     "url": "https://eterni.x3.italy.travian.com/map.sql",
     "label": "Travian Eterni",

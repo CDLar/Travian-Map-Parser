@@ -144,6 +144,12 @@
     "speed": 1
   },
   {
+    "name": "asia9",
+    "url": "https://ts9.x1.asia.travian.com/map.sql",
+    "label": "Asia 9",
+    "speed": 1
+  },
+  {
     "name": "cz1",
     "url": "https://czsk.x1.czsk.travian.com/map.sql",
     "label": "Travian CZSK",

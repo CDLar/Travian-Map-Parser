@@ -168,12 +168,6 @@
     "speed": 1
   },
   {
-    "name": "europe2",
-    "url": "https://ts2.x1.europe.travian.com/map.sql",
-    "label": "Europe 2",
-    "speed": 1
-  },
-  {
     "name": "europe3",
     "url": "https://ts3.x1.europe.travian.com/map.sql",
     "label": "Europe 3",

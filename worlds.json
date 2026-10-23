@@ -156,6 +156,12 @@
     "speed": 1
   },
   {
+    "name": "de20",
+    "url": "https://wimpel.x2.germany.travian.com/map.sql",
+    "label": "Travian Wimpel (DE)",
+    "speed": 2
+  },
+  {
     "name": "europe11",
     "url": "https://ts11.x1.europe.travian.com/map.sql",
     "label": "Europe 11",

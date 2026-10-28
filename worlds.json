@@ -288,12 +288,6 @@
     "speed": 1
   },
   {
-    "name": "it30",
-    "url": "https://eterni.x3.italy.travian.com/map.sql",
-    "label": "Travian Eterni",
-    "speed": 3
-  },
-  {
     "name": "pt20",
     "url": "https://lusobr.x2.lusobrasileiro.travian.com/map.sql",
     "label": "Travian Lusobr",

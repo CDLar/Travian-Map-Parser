@@ -294,6 +294,12 @@
     "speed": 1
   },
   {
+    "name": "pl30",
+    "url": "https://husaria.x3.poland.travian.com/map.sql",
+    "label": "Travian Husaria (PL)",
+    "speed": 3
+  },
+  {
     "name": "pt20",
     "url": "https://lusobr.x2.lusobrasileiro.travian.com/map.sql",
     "label": "Travian Lusobr",

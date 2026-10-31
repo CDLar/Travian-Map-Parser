@@ -310,5 +310,11 @@
     "url": "https://united.x1.balkans.travian.com/map.sql",
     "label": "Travian United",
     "speed": 1
+  },
+  {
+    "name": "tr30",
+    "url": "https://alpler.x3.turkey.travian.com/map.sql",
+    "label": "Travian Alpler (TR)",
+    "speed": 3
   }
 ]

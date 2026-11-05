@@ -210,12 +210,6 @@
     "speed": 1
   },
   {
-    "name": "id30",
-    "url": "https://garuda.x3.indonesia.travian.com/map.sql",
-    "label": "Travian Garuda",
-    "speed": 3
-  },
-  {
     "name": "international11",
     "url": "https://ts11.x1.international.travian.com/map.sql",
     "label": "International 11",

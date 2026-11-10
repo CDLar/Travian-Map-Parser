@@ -198,12 +198,6 @@
     "speed": 1
   },
   {
-    "name": "europe50",
-    "url": "https://ts50.x5.europe.travian.com/map.sql",
-    "label": "Europe 50",
-    "speed": 5
-  },
-  {
     "name": "europe6",
     "url": "https://ts6.x1.europe.travian.com/map.sql",
     "label": "Europe 6",

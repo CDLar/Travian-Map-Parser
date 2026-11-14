@@ -24,6 +24,12 @@
     "speed": 2
   },
   {
+    "name": "america30",
+    "url": "https://ts30.x3.america.travian.com/map.sql",
+    "label": "America 30",
+    "speed": 3
+  },
+  {
     "name": "america6",
     "url": "https://ts6.x1.america.travian.com/map.sql",
     "label": "America 6",

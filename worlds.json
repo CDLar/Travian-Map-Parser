@@ -240,12 +240,6 @@
     "speed": 1
   },
   {
-    "name": "international20",
-    "url": "https://ts20.x2.international.travian.com/map.sql",
-    "label": "International 20",
-    "speed": 2
-  },
-  {
     "name": "international21",
     "url": "https://ts21.x2.international.travian.com/map.sql",
     "label": "International 21",
@@ -291,6 +285,12 @@
     "name": "international6",
     "url": "https://ts6.x1.international.travian.com/map.sql",
     "label": "International 6",
+    "speed": 1
+  },
+  {
+    "name": "international7",
+    "url": "https://ts7.x1.international.travian.com/map.sql",
+    "label": "International 7",
     "speed": 1
   },
   {

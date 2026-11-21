@@ -72,12 +72,6 @@
     "speed": 1
   },
   {
-    "name": "arabics30",
-    "url": "https://ts30.x3.arabics.travian.com/map.sql",
-    "label": "Arabics 30",
-    "speed": 3
-  },
-  {
     "name": "arabics4",
     "url": "https://ts4.x1.arabics.travian.com/map.sql",
     "label": "Arabics 4",

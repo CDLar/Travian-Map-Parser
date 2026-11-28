@@ -210,6 +210,12 @@
     "speed": 1
   },
   {
+    "name": "europe8",
+    "url": "https://ts8.x1.europe.travian.com/map.sql",
+    "label": "Europe 8",
+    "speed": 1
+  },
+  {
     "name": "international11",
     "url": "https://ts11.x1.international.travian.com/map.sql",
     "label": "International 11",

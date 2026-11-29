@@ -96,12 +96,6 @@
     "speed": 1
   },
   {
-    "name": "asia1",
-    "url": "https://ts1.x1.asia.travian.com/map.sql",
-    "label": "Asia 1",
-    "speed": 1
-  },
-  {
     "name": "asia2",
     "url": "https://ts2.x1.asia.travian.com/map.sql",
     "label": "Asia 2",

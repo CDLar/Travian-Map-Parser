@@ -114,6 +114,12 @@
     "speed": 1
   },
   {
+    "name": "asia30",
+    "url": "https://ts30.x3.asia.travian.com/map.sql",
+    "label": "Asia 30",
+    "speed": 3
+  },
+  {
     "name": "asia4",
     "url": "https://ts4.x1.asia.travian.com/map.sql",
     "label": "Asia 4",

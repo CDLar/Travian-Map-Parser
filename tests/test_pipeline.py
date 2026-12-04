@@ -37,6 +37,16 @@ def test_parse_rows_types_and_indices():
 # ---------------------------------------------------------------------------
 # short-dump guard
 # ---------------------------------------------------------------------------
+def test_rebaseline_confirmed():
+    # arabics4: real drop 4,764 -> ~2,000 that the guard rejected every day after
+    assert pipeline._rebaseline_confirmed(2021, [2020, 1993])
+    assert not pipeline._rebaseline_confirmed(2021, [1993])           # not enough evidence yet
+    assert not pipeline._rebaseline_confirmed(2021, [])
+    assert not pipeline._rebaseline_confirmed(2021, [1500, 2000])     # sizes disagree -> still suspect
+    assert not pipeline._rebaseline_confirmed(0, [0, 0])
+    assert pipeline._rebaseline_confirmed(2021, [2020, 1993, 100])    # only the newest N count
+
+
 def test_guard_verdict():
     assert pipeline._guard_verdict(100, 1000) == ("abort", 0.1)      # collapsed
     assert pipeline._guard_verdict(599, 1000)[0] == "abort"          # just under 60%

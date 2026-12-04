@@ -75,6 +75,12 @@ MIN_TRACK_DAYS         = 3    # need this many snapshots before flagging inactiv
 # successful dump (known_worlds.last_row_count)
 MIN_ROW_RATIO    = 0.6
 GUARD_WARN_RATIO = 0.8    # passes, but flagged — catches a slow slide toward the abort line
+# A real, lasting shrink (e.g. Travian deleting never-played accounts about a week
+# into a new world) would otherwise abort forever, since the baseline only moves on
+# success. Accept today's size once this many prior guard-aborted dumps since the
+# last success agree with it to within REBASELINE_SPREAD.
+REBASELINE_CONFIRM_RUNS = 2
+REBASELINE_SPREAD       = 0.10
 
 # Pruning more than this share of village_latest in one sync is flagged
 PRUNE_WARN_RATIO = 0.10
@@ -740,6 +746,37 @@ def _guard_verdict(n_today: int, baseline: int | None) -> tuple[str, float | Non
     return "ok", ratio
 
 
+def _rebaseline_confirmed(n_today: int, recent_aborted: list[int]) -> bool:
+    """Pure. recent_aborted: rows_kept of this world's most recent guard aborts since
+    its last successful sync (newest first). True when there are enough of them and
+    they, with today, sit within REBASELINE_SPREAD of each other: a stable new size
+    is real, while truncated dumps don't land on the same count day after day."""
+    if len(recent_aborted) < REBASELINE_CONFIRM_RUNS:
+        return False
+    sizes = recent_aborted[:REBASELINE_CONFIRM_RUNS] + [n_today]
+    return min(sizes) > 0 and min(sizes) / max(sizes) >= 1 - REBASELINE_SPREAD
+
+
+def _read_recent_guard_aborts(conn, game_world: str) -> list[int]:
+    """rows_kept of guard aborts recorded since the world's last successful sync, newest first."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.sync_runs'), to_regclass('public.known_worlds')")
+        if None in cur.fetchone():
+            conn.rollback()
+            return []
+        cur.execute("""
+            SELECT s.rows_kept FROM sync_runs s
+            WHERE s.world = %s AND s.status = 'aborted' AND s.failed_step = 'guard'
+              AND s.rows_kept IS NOT NULL
+              AND s.started_at > COALESCE((SELECT last_synced_at FROM known_worlds WHERE code = %s),
+                                          '-infinity')
+            ORDER BY s.started_at DESC LIMIT %s
+        """, (game_world, game_world, REBASELINE_CONFIRM_RUNS))
+        rows = [r[0] for r in cur.fetchall()]
+    conn.rollback()
+    return rows
+
+
 def _prune_is_unusual(pruned: int, kept: int, had_baseline: bool) -> bool:
     """Pure. A world's first tracked sync clears accumulated rows, so only flag
     once there's a baseline."""
@@ -968,6 +1005,16 @@ def sync_world():
             log.info(f"guard: {len(rows):,} rows, no previous dump recorded → first tracked sync, not checked")
         else:
             log.info(f"guard: {len(rows):,} rows vs last {report.baseline:,} ({report.ratio:.1%}) → {verdict}")
+        if verdict == "abort":
+            recent = _read_recent_guard_aborts(conn, game_world)
+            if _rebaseline_confirmed(len(rows), recent):
+                msg = (f"dump is {report.ratio:.1%} of last sync ({len(rows):,} vs {report.baseline:,}), "
+                       f"but the previous {len(recent)} rejected dumps were the same size "
+                       f"({', '.join(f'{n:,}' for n in recent)}) — accepting {len(rows):,} as the new baseline")
+                log.info(f"guard: {msg}")
+                report.warnings.append(msg)
+                annotate("warning", f"{game_world}: guard rebaselined", msg)
+                verdict = "rebaseline"
         if verdict == "abort":
             raise DumpRejected(
                 f"dump has {len(rows):,} rows vs {report.baseline:,} last sync ({report.ratio:.1%}, "

@@ -186,12 +186,6 @@
     "speed": 3
   },
   {
-    "name": "europe32",
-    "url": "https://ts32.x3.europe.travian.com/map.sql",
-    "label": "Europe 32",
-    "speed": 3
-  },
-  {
     "name": "europe4",
     "url": "https://ts4.x1.europe.travian.com/map.sql",
     "label": "Europe 4",

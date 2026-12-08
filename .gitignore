@@ -2,3 +2,4 @@
 __pycache__/
 *.pyc
 worlds.discovered.json
+.claude/settings.local.json

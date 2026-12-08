@@ -12,6 +12,15 @@
     "speed": 1
   },
   {
+    "name": "america15",
+    "url": "https://rog.x1.america.travian.com/map.sql",
+    "label": "America - x1 (RoG)",
+    "speed": 1,
+    "group": "special",
+    "type": "RoG",
+    "start": 1788883200
+  },
+  {
     "name": "america2",
     "url": "https://ts2.x1.america.travian.com/map.sql",
     "label": "America 2",
@@ -22,6 +31,15 @@
     "url": "https://ts20.x2.america.travian.com/map.sql",
     "label": "America 20",
     "speed": 2
+  },
+  {
+    "name": "america25",
+    "url": "https://rog.x2.america.travian.com/map.sql",
+    "label": "America - x2 (RoG)",
+    "speed": 2,
+    "group": "special",
+    "type": "RoG",
+    "start": 1791907200
   },
   {
     "name": "america3",
@@ -66,6 +84,15 @@
     "speed": 10
   },
   {
+    "name": "arabics15",
+    "url": "https://rog.x1.arabics.travian.com/map.sql",
+    "label": "Arabics - x1 (RoG)",
+    "speed": 1,
+    "group": "special",
+    "type": "RoG",
+    "start": 1788868800
+  },
+  {
     "name": "arabics2",
     "url": "https://ts2.x1.arabics.travian.com/map.sql",
     "label": "Arabics 2",
@@ -76,6 +103,15 @@
     "url": "https://ts21.x2.arabics.travian.com/map.sql",
     "label": "Arabics 21",
     "speed": 2
+  },
+  {
+    "name": "arabics25",
+    "url": "https://rog.x2.arabics.travian.com/map.sql",
+    "label": "Arabics - x2 (RoG)",
+    "speed": 2,
+    "group": "special",
+    "type": "RoG",
+    "start": 1791892800
   },
   {
     "name": "arabics3",
@@ -102,6 +138,15 @@
     "speed": 1
   },
   {
+    "name": "asia15",
+    "url": "https://rog.x1.asia.travian.com/map.sql",
+    "label": "Asia - x1 (RoG)",
+    "speed": 1,
+    "group": "special",
+    "type": "RoG",
+    "start": 1788854400
+  },
+  {
     "name": "asia2",
     "url": "https://ts2.x1.asia.travian.com/map.sql",
     "label": "Asia 2",
@@ -112,6 +157,15 @@
     "url": "https://ts21.x2.asia.travian.com/map.sql",
     "label": "Asia 21",
     "speed": 2
+  },
+  {
+    "name": "asia25",
+    "url": "https://rog.x2.asia.travian.com/map.sql",
+    "label": "Asia - x2 (RoG)",
+    "speed": 2,
+    "group": "special",
+    "type": "RoG",
+    "start": 1791878400
   },
   {
     "name": "asia3",
@@ -180,6 +234,24 @@
     "speed": 1
   },
   {
+    "name": "europe15",
+    "url": "https://rog.x1.europe.travian.com/map.sql",
+    "label": "Europe - x1 (RoG)",
+    "speed": 1,
+    "group": "special",
+    "type": "RoG",
+    "start": 1788876000
+  },
+  {
+    "name": "europe25",
+    "url": "https://rog.x2.europe.travian.com/map.sql",
+    "label": "Europe - x2 (RoG)",
+    "speed": 2,
+    "group": "special",
+    "type": "RoG",
+    "start": 1791900000
+  },
+  {
     "name": "europe30",
     "url": "https://ts30.x3.europe.travian.com/map.sql",
     "label": "Europe 30",
@@ -228,6 +300,15 @@
     "speed": 1
   },
   {
+    "name": "international15",
+    "url": "https://rog.x1.international.travian.com/map.sql",
+    "label": "International - x1 (RoG)",
+    "speed": 1,
+    "group": "special",
+    "type": "RoG",
+    "start": 1792076400
+  },
+  {
     "name": "international2",
     "url": "https://ts2.x1.international.travian.com/map.sql",
     "label": "International 2",
@@ -238,6 +319,24 @@
     "url": "https://ts21.x2.international.travian.com/map.sql",
     "label": "International 21",
     "speed": 2
+  },
+  {
+    "name": "international24",
+    "url": "https://cw.x2.international.travian.com/map.sql",
+    "label": "Built for Battle x2 (CW)",
+    "speed": 2,
+    "group": "special",
+    "type": "CW",
+    "start": 1796112000
+  },
+  {
+    "name": "international25",
+    "url": "https://rog.x2.international.travian.com/map.sql",
+    "label": "International - x2 (RoG)",
+    "speed": 2,
+    "group": "special",
+    "type": "RoG",
+    "start": 1789052400
   },
   {
     "name": "international3",
@@ -258,6 +357,15 @@
     "speed": 3
   },
   {
+    "name": "international35",
+    "url": "https://rog.x3.international.travian.com/map.sql",
+    "label": "International - x3 (RoG)",
+    "speed": 3,
+    "group": "special",
+    "type": "RoG",
+    "start": 1791212400
+  },
+  {
     "name": "international4",
     "url": "https://ts4.x1.international.travian.com/map.sql",
     "label": "International 4",
@@ -276,10 +384,28 @@
     "speed": 5
   },
   {
+    "name": "international54",
+    "url": "https://cw.x5.international.travian.com/map.sql",
+    "label": "Built for Battle x5 (CW)",
+    "speed": 5,
+    "group": "special",
+    "type": "CW",
+    "start": 1796371200
+  },
+  {
     "name": "international6",
     "url": "https://ts6.x1.international.travian.com/map.sql",
     "label": "International 6",
     "speed": 1
+  },
+  {
+    "name": "international62",
+    "url": "https://finals.travian.com/map.sql",
+    "label": "Finals (TTF)",
+    "speed": 2,
+    "group": "special",
+    "type": "TTF",
+    "start": 1794492000
   },
   {
     "name": "international7",

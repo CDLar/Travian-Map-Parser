@@ -1,5 +1,7 @@
 import datetime
 
+import pytest
+
 import discover_worlds
 import pipeline
 import reporting
@@ -181,7 +183,7 @@ def test_unscoped_cleanup_drops_any_missing_code():
 def test_domain_scoped_run_never_touches_other_domains():
     # An international-only run sees zero europe codes in current_codes —
     # unscoped logic would wrongly nuke every europe world's tables.
-    existing = {"europe1", "europe2", "international1", "international2"}
+    existing = dict.fromkeys({"europe1", "europe2", "international1", "international2"})
     current = {"international1"}  # international2 genuinely ended
     stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"international"})
     assert stale == {"international2"}
@@ -193,27 +195,52 @@ def test_group_of():
     assert pipeline._group_of("europe12") == "europe"
     assert pipeline._group_of("cz1") == "local"
     assert pipeline._group_of("pt20") == "local"
+    # a recorded group wins over the code: RoG international15 is special
+    assert pipeline._group_of("international15", "special") == "special"
 
 
 def test_local_scoped_run_only_touches_national_servers():
-    existing = {"europe1", "international1", "cz1", "pt20"}
+    existing = dict.fromkeys({"europe1", "international1", "cz1", "pt20"})
     current = {"cz1"}  # pt20 ended
     stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"local"})
     assert stale == {"pt20"}
 
 
 def test_regional_scoped_run_never_touches_national_servers():
-    existing = {"international1", "id30"}
+    existing = dict.fromkeys({"international1", "id30"})
     current = {"international1"}
     stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"international"})
     assert stale == set()
 
 
 def test_domain_scoped_run_with_no_missing_codes():
-    existing = {"europe1", "international1"}
+    existing = dict.fromkeys({"europe1", "international1"})
     current = {"international1"}
     stale = pipeline._compute_stale_codes(existing, current, scoped_domains={"international"})
     assert stale == set()
+
+
+def test_regional_run_never_touches_special_worlds_with_regional_codes():
+    # RoG international15 isn't in the international run's discovery list,
+    # but its recorded group keeps it out of that run's reach.
+    existing = {"international1": "international", "international15": "special",
+                "international2": None}   # legacy row, no group recorded yet
+    stale = pipeline._compute_stale_codes(existing, {"international1"}, {"international"})
+    assert stale == {"international2"}
+
+
+def test_special_run_drops_only_ended_special_worlds():
+    existing = {"international1": "international", "international15": "special",
+                "europe35": "special"}
+    stale = pipeline._compute_stale_codes(existing, {"international15"}, {"special"})
+    assert stale == {"europe35"}
+
+
+def test_is_restart():
+    assert pipeline._is_restart(1000, 2000)
+    assert not pipeline._is_restart(1000, 1000)
+    assert not pipeline._is_restart(None, 2000)   # never recorded: just fill it in
+    assert not pipeline._is_restart(1000, None)   # start unknown: leave the world alone
 
 
 # ---------------------------------------------------------------------------
@@ -283,8 +310,64 @@ def test_merge_local_group_keeps_regional_worlds():
     assert [w["name"] for w in merged] == ["europe3", "it30"]
 
 
+def test_merge_keeps_special_worlds_with_regional_codes():
+    rog = {**_w("international15"), "group": "special"}
+    existing = [_w("international1"), rog]
+    merged = discover_worlds.merge_worlds(existing, [_w("international2")], {"international"})
+    assert [w["name"] for w in merged] == ["international15", "international2"]
+    merged = discover_worlds.merge_worlds(existing, [], {"special"})
+    assert [w["name"] for w in merged] == ["international1"]
+
+
 def test_merge_all_groups_is_a_full_replace():
     existing = [_w("asia1"), _w("cz1")]
     merged = discover_worlds.merge_worlds(existing, [_w("europe3")],
                                           discover_worlds.ALLOWED_GROUPS)
     assert [w["name"] for w in merged] == ["europe3"]
+
+
+# ---------------------------------------------------------------------------
+# discovery: every running world, grouped
+# ---------------------------------------------------------------------------
+def _entry(name, domain, wtype, start=100, end=None, url=None, label=None, **flags):
+    return {"name": name, "domain": domain, "start": start, "end": end, "flags": flags,
+            "metadata": {"type": wtype, "url": url or f"https://{name}.example/",
+                         "name": label or name, "speed": 2}}
+
+
+def test_group_of_types():
+    g = discover_worlds.group_of
+    assert g("europe", "normal") == "europe"
+    assert g("cz", "LocalServer") == "local"
+    assert g("de", "normal") == "local"
+    for t in ("RoG", "CW", "TTF", "NYS", "SomethingNew", None):
+        assert g("international", t) == "special"
+
+
+def test_discover_keeps_every_running_world(monkeypatch):
+    entries = [
+        _entry("europe3", "europe", "normal"),
+        _entry("cz1", "cz", "LocalServer"),
+        _entry("international15", "international", "RoG", label="International - x1"),
+        _entry("international62", "international", "TTF", label="Finals",
+               registrationKeyRequired=True),
+        _entry("europe35", "europe", "RoG", end=150),          # ended
+        _entry("asia9", "asia", "normal", start=10**12),        # not started yet
+    ]
+    monkeypatch.setattr(discover_worlds, "fetch_metadata", lambda: entries)
+    monkeypatch.setattr(discover_worlds.time, "time", lambda: 200)
+
+    worlds = {w["name"]: w for w in discover_worlds.discover()}
+    assert sorted(worlds) == ["cz1", "europe3", "international15", "international62"]
+    rog = worlds["international15"]
+    assert rog["group"] == "special" and rog["type"] == "RoG" and rog["start"] == 100
+    assert rog["label"] == "International - x1 (RoG)"
+    assert rog["url"] == "https://international15.example/map.sql"
+    assert worlds["international62"]["label"] == "Finals (TTF)"
+    assert worlds["europe3"]["label"] == "europe3"
+    assert worlds["cz1"]["group"] == "local"
+
+    special = discover_worlds.discover({"special"})
+    assert [w["name"] for w in special] == ["international15", "international62"]
+    with pytest.raises(RuntimeError):   # RoG/TTF on international aren't the international group
+        discover_worlds.discover({"international"})

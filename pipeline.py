@@ -23,8 +23,10 @@ Usage:
 
 Environment variables:
     DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, SQL_URL, GAME_WORLD,
-    WORLD_LABEL, WORLD_SPEED, WORLDS_JSON (inline JSON array for --bootstrap / --report),
-    WORLDS_SOURCE ("discovered" enables stale-world cleanup), DOMAINS
+    WORLD_LABEL, WORLD_SPEED, WORLD_GROUP, WORLD_TYPE, WORLD_START,
+    WORLDS_JSON (inline JSON array for --bootstrap / --report),
+    WORLDS_SOURCE ("discovered" enables stale-world cleanup and restart
+    detection), DOMAINS
 """
 
 import os
@@ -264,26 +266,47 @@ def _domain_of(code: str) -> str:
     return m.group(0) if m else code
 
 
-def _group_of(code: str) -> str:
-    """The discovery group a world code belongs to: its regional domain, or
-    'local' for national servers ('cz1', 'pt20', ...) — the same grouping
-    DOMAINS selects by and worlds.json is merged by."""
-    return group_of_code(code)
+def _group_of(code: str, recorded: str | None = None) -> str:
+    """The discovery group a world belongs to — the same grouping DOMAINS
+    selects by and worlds.json is merged by. `recorded` is the group stored in
+    known_worlds; only a world without one falls back to a guess from its
+    code, which can't tell special worlds ('international15' is RoG) apart."""
+    return recorded or group_of_code(code)
 
 
-def _compute_stale_codes(existing_codes: set[str], current_codes: set[str],
+def _compute_stale_codes(existing: dict[str, str | None], current_codes: set[str],
                           scoped_domains: set[str] | None) -> set[str]:
-    """Pure: which existing world codes should be dropped.
+    """Pure: which existing world codes should be dropped. `existing` maps each
+    code with tables or a known_worlds row to its recorded group (None if none).
 
     scoped_domains=None means an unscoped/full run — any existing code not
     in current_codes is stale. When scoped_domains is given (a domain-scoped
-    run, e.g. only 'international' was just discovered), a code outside
-    those domains is never touched, since this run has no visibility into
+    run, e.g. only 'international' was just discovered), a world outside
+    those groups is never touched, since this run has no visibility into
     whether it's actually still active."""
-    candidates = existing_codes
+    candidates = set(existing)
     if scoped_domains is not None:
-        candidates = {c for c in existing_codes if _group_of(c) in scoped_domains}
+        candidates = {c for c, g in existing.items() if _group_of(c, g) in scoped_domains}
     return {c for c in candidates if c not in current_codes}
+
+
+def _is_restart(recorded_start: int | None, discovered_start: int | None) -> bool:
+    """Pure. True when a code now names a different world than the one synced
+    so far: Travian reuses codes (each RoG season, say), and a new world has a
+    new start time. Unknown on either side is never a restart."""
+    return (recorded_start is not None and discovered_start is not None
+            and recorded_start != discovered_start)
+
+
+WORLD_TABLE_PREFIXES = ("village_latest", "village_population_history", "village_inactive")
+
+
+def drop_world(cur, code: str):
+    """Delete a world's tables and its known_worlds row (and with it the guard baseline)."""
+    for pref in WORLD_TABLE_PREFIXES:
+        cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(
+            sql.Identifier(f"{pref}_{code}")))
+    cur.execute("DELETE FROM known_worlds WHERE code = %s", (code,))
 
 
 def cleanup_stale_worlds(cur, current_codes: set[str], scoped_domains: set[str] | None = None):
@@ -291,26 +314,22 @@ def cleanup_stale_worlds(cur, current_codes: set[str], scoped_domains: set[str] 
     the current discovery list, so retired worlds don't accumulate forever.
     scoped_domains restricts consideration to a subset of domains (see
     _compute_stale_codes) — required for domain-scoped/staggered runs."""
-    prefixes = ("village_latest", "village_population_history", "village_inactive")
-    existing: set[str] = set()
-    for pref in prefixes:
+    existing: dict[str, str | None] = {}
+    for pref in WORLD_TABLE_PREFIXES:
         cur.execute(
             "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE %s",
             (f"{pref}_%",),
         )
         for (tablename,) in cur.fetchall():
-            existing.add(tablename[len(pref) + 1:])
-    cur.execute("SELECT code FROM known_worlds")
-    for (code,) in cur.fetchall():
-        existing.add(code)
+            existing.setdefault(tablename[len(pref) + 1:], None)
+    cur.execute("SELECT code, world_group FROM known_worlds")
+    for code, group in cur.fetchall():
+        existing[code] = group
 
     stale = _compute_stale_codes(existing, current_codes, scoped_domains)
 
     for code in sorted(stale):
-        for pref in prefixes:
-            cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(
-                sql.Identifier(f"{pref}_{code}")))
-        cur.execute("DELETE FROM known_worlds WHERE code = %s", (code,))
+        drop_world(cur, code)
         annotate("notice", f"Dropped ended world {code}",
                  f"{code} is no longer in discovery; its tables and known_worlds row were deleted")
     if not stale:
@@ -339,25 +358,37 @@ def ensure_known_worlds(cur):
     cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS speed INTEGER NOT NULL DEFAULT 1")
     cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS tribe_set INTEGER NOT NULL DEFAULT 3")
     cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS last_row_count INTEGER")
+    # Discovery group ('special' can't be read off the code), lobby type, and the
+    # lobby start time (unix) — a change of start means the code was reused.
+    cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS world_group TEXT")
+    cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS world_type TEXT")
+    cur.execute("ALTER TABLE known_worlds ADD COLUMN IF NOT EXISTS started_at BIGINT")
     ensure_rls_policy(cur, "known_worlds")
 
 
 def upsert_known_world(cur, game_world: str, sql_url: str, world_label: str | None, speed: int,
-                       row_count: int):
+                       row_count: int, world_group: str | None = None,
+                       world_type: str | None = None, started_at: int | None = None):
+    """started_at is only ever filled in, never changed: a different start is
+    a restart, which bootstrap handles (it trusts only a fresh discovery)."""
     ensure_known_worlds(cur)
     parsed = urlparse(sql_url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     display_name = world_label or game_world
     cur.execute("""
-        INSERT INTO known_worlds (code, base_url, display_name, speed, last_synced_at, last_row_count)
-        VALUES (%s, %s, %s, %s, now(), %s)
+        INSERT INTO known_worlds (code, base_url, display_name, speed, last_synced_at, last_row_count,
+                                  world_group, world_type, started_at)
+        VALUES (%s, %s, %s, %s, now(), %s, %s, %s, %s)
         ON CONFLICT (code) DO UPDATE SET
             base_url = EXCLUDED.base_url,
             display_name = EXCLUDED.display_name,
             speed = EXCLUDED.speed,
             last_synced_at = EXCLUDED.last_synced_at,
-            last_row_count = EXCLUDED.last_row_count
-    """, (game_world, base_url, display_name, speed, row_count))
+            last_row_count = EXCLUDED.last_row_count,
+            world_group = COALESCE(EXCLUDED.world_group, known_worlds.world_group),
+            world_type = COALESCE(EXCLUDED.world_type, known_worlds.world_type),
+            started_at = COALESCE(known_worlds.started_at, EXCLUDED.started_at)
+    """, (game_world, base_url, display_name, speed, row_count, world_group, world_type, started_at))
     log.info(f"known_worlds: {game_world} -> {base_url} ({display_name}, x{speed}, {row_count:,} rows)")
 
 
@@ -880,6 +911,34 @@ def _load_worlds() -> list[dict]:
     raise SystemExit("ABORT: no WORLDS_JSON env var and no worlds.json on disk")
 
 
+def reset_restarted_worlds(cur, worlds: list[dict]) -> list[str]:
+    """Drop the data of every world whose code now names a new world (see
+    _is_restart), so it starts over instead of tripping the size guard and
+    mixing two worlds' history. Also records group, type and start time on
+    known_worlds rows that lack them. Only for a freshly discovered list: a
+    stale worlds.json could carry an old start and wipe a live world."""
+    cur.execute("SELECT code, started_at FROM known_worlds")
+    recorded = dict(cur.fetchall())
+    restarted = []
+    for w in worlds:
+        code, start = w["name"], w.get("start")
+        if _is_restart(recorded.get(code), start):
+            drop_world(cur, code)
+            restarted.append(code)
+            annotate("notice", f"Reset restarted world {code}",
+                     f"{code} started again (start {recorded[code]} -> {start}); "
+                     "its old tables and known_worlds row were deleted")
+        elif code in recorded:
+            cur.execute("""
+                UPDATE known_worlds SET
+                    world_group = COALESCE(%s, world_group),
+                    world_type = COALESCE(%s, world_type),
+                    started_at = COALESCE(started_at, %s)
+                WHERE code = %s
+            """, (w.get("group"), w.get("type"), start, code))
+    return restarted
+
+
 def bootstrap(reset: bool):
     set_log_context(world="bootstrap")
     worlds = _load_worlds()
@@ -904,10 +963,16 @@ def bootstrap(reset: bool):
                     insert_sync_run(cur, SyncReport(
                         world=code, status="dropped", started_at=now, finished_at=now,
                         reason="no longer in discovery; tables dropped", **_run_identity()))
+                restarted = reset_restarted_worlds(cur, worlds)
+                for code in restarted:
+                    insert_sync_run(cur, SyncReport(
+                        world=code, status="dropped", started_at=now, finished_at=now,
+                        reason="code reused by a new world (start time changed); data reset",
+                        **_run_identity()))
             else:
                 annotate("warning", "Stale-world cleanup skipped",
                          f"world list is not from a fresh discovery (WORLDS_SOURCE={source or 'unset'}); "
-                         "no world tables were dropped")
+                         "no world tables were dropped and restarts were not checked")
             for w in worlds:
                 gw = w["name"]
                 if reset:
@@ -967,6 +1032,11 @@ def sync_world():
     game_world  = os.getenv("GAME_WORLD", "eu9")
     world_label = os.getenv("WORLD_LABEL") or None
     world_speed = int(os.getenv("WORLD_SPEED", "1"))
+    world_group = os.getenv("WORLD_GROUP") or None
+    world_type  = os.getenv("WORLD_TYPE") or None
+    # A start time from the committed fallback list may be stale: only record a fresh one
+    world_start = (int(os.environ["WORLD_START"])
+                   if os.getenv("WORLD_START") and os.getenv("WORLDS_SOURCE") == "discovered" else None)
     today = datetime.datetime.now(ZoneInfo("Europe/London")).date()
     set_log_context(world=game_world)
 
@@ -1039,7 +1109,7 @@ def sync_world():
                         lambda cur: report.absorb(recompute_village_inactive(cur, game_world, today, rows)))
         conn = run_step("known_worlds", conn,
                         lambda cur: upsert_known_world(cur, game_world, CONFIG["sql_url"], world_label, world_speed,
-                                                       len(rows)))
+                                                       len(rows), world_group, world_type, world_start))
         set_log_context(step=None)
         report.status = "ok"
         log.info(f"Pipeline complete for {game_world}")

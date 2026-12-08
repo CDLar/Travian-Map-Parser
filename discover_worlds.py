@@ -9,17 +9,20 @@ client-side (found via its startpage.*.js bundle: Config.lobby.host +
 past, current, and upcoming — each with start/end unix timestamps and a
 metadata block (speed, url, display name, type, domain).
 
-Kept, when currently running (start has passed, end hasn't) and not gated
-behind a registration key:
-  - type == "normal" worlds in the regional domains (REGIONAL_DOMAINS:
-    international, europe, america, asia, arabics), each its own group;
-  - type == "LocalServer" worlds (national servers like Travian CZSK, on
-    domains cz/si/pt/it/id/...), all lumped into the one "local" group so
-    new national domains are picked up without a code change.
-Excluded: "NYS" (New Year Special), "TTQ" (tournament qualifiers), "CW"
-(Community Week), "RoG" (Alpha/season-pass), "PTR" (test realm).
+Every world that is currently running (start has passed, end hasn't) is
+kept, whatever its type, in one of these groups:
+  - "international", "europe", "america", "asia", "arabics": type == "normal"
+    worlds on that regional domain, each region its own group;
+  - "local": national servers (type "LocalServer", domains cz/si/pt/it/...),
+    plus any "normal" world on a non-regional domain;
+  - "special": every other type (RoG, CW, TTF finals, NYS, TTQ, PTR, and any
+    type Travian invents later), whatever its domain.
 
 Groups are what --domains (and the workflow's `domains` input) select by.
+A world's group can't always be read off its code (RoG "international15"
+looks like an international world), so each emitted entry carries its
+"group", along with its "type" and its "start" timestamp (a code reused for a
+new world gets a new start, which the pipeline uses to reset its data).
 
 Usage:
     python discover_worlds.py > worlds.json
@@ -34,6 +37,7 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 
 import requests
 
@@ -42,7 +46,9 @@ log = logging.getLogger(__name__)
 METADATA_URL = "https://lobby.legends.travian.com/api/metadata"
 REGIONAL_DOMAINS = {"international", "europe", "america", "asia", "arabics"}
 LOCAL_GROUP = "local"
-ALLOWED_GROUPS = REGIONAL_DOMAINS | {LOCAL_GROUP}
+SPECIAL_GROUP = "special"
+ALLOWED_GROUPS = REGIONAL_DOMAINS | {LOCAL_GROUP, SPECIAL_GROUP}
+NORMAL_TYPES = {"normal", "LocalServer"}
 REQUEST_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -79,28 +85,43 @@ def is_active(entry: dict, now: int) -> bool:
     return True
 
 
-def group_of(domain: str | None, world_type: str | None) -> str | None:
-    """Which group a lobby entry belongs to, or None if it isn't tracked."""
+def group_of(domain: str | None, world_type: str | None) -> str:
+    """Which group a lobby entry belongs to."""
+    if world_type not in NORMAL_TYPES:
+        return SPECIAL_GROUP
     if world_type == "normal" and domain in REGIONAL_DOMAINS:
         return domain
-    if world_type == "LocalServer":
-        return LOCAL_GROUP
-    return None
+    return LOCAL_GROUP
 
 
 def group_of_code(code: str) -> str:
-    """The group a world code belongs to: its regional domain prefix
-    ('europe12' -> 'europe'), else 'local' for national servers ('cz1')."""
+    """Best guess at a world's group from its code alone: its regional domain
+    prefix ('europe12' -> 'europe'), else 'local' ('cz1'). Wrong for special
+    worlds — only a fallback for entries that don't record their group."""
     m = re.match(r"^[a-z]+", code)
     domain = m.group(0) if m else code
     return domain if domain in REGIONAL_DOMAINS else LOCAL_GROUP
+
+
+def world_group(world: dict) -> str:
+    """The group of a worlds.json entry: the one it records, else a guess
+    from its code (entries written before groups were recorded)."""
+    return world.get("group") or group_of_code(world["name"])
+
+
+def world_label(name: str, world_type: str | None) -> str:
+    """Display name; special worlds get their type appended, since e.g. a RoG
+    world is just called 'Europe - x1'."""
+    if world_type in NORMAL_TYPES or not world_type:
+        return name
+    return f"{name} ({world_type})"
 
 
 def merge_worlds(existing: list[dict], discovered: list[dict], groups: set[str]) -> list[dict]:
     """Pure. Replace the entries of `groups` in `existing` with `discovered`;
     entries of every other group are kept untouched. A region-scoped run only
     sees its own groups, so it must never drop anyone else's worlds."""
-    kept = [w for w in existing if group_of_code(w["name"]) not in groups]
+    kept = [w for w in existing if world_group(w) not in groups]
     return sorted(kept + discovered, key=lambda w: w["name"])
 
 
@@ -111,9 +132,9 @@ def discover(groups: set[str] = ALLOWED_GROUPS) -> list[dict]:
 
     for entry in entries:
         metadata = entry.get("metadata") or {}
-        if group_of(entry.get("domain"), metadata.get("type")) not in groups:
-            continue
-        if (entry.get("flags") or {}).get("registrationKeyRequired"):
+        world_type = metadata.get("type")
+        group = group_of(entry.get("domain"), world_type)
+        if group not in groups:
             continue
         if not is_active(entry, now):
             continue
@@ -127,13 +148,20 @@ def discover(groups: set[str] = ALLOWED_GROUPS) -> list[dict]:
             {
                 "name": code,
                 "url": url.rstrip("/") + "/map.sql",
-                "label": metadata.get("name", code),
+                "label": world_label(metadata.get("name", code), world_type),
                 "speed": metadata.get("speed", 1),
+                "group": group,
+                "type": world_type,
+                "start": entry.get("start"),
             }
         )
 
     if not worlds:
         raise RuntimeError("No active worlds found; refusing to emit an empty world list")
+
+    by_type = Counter(w["type"] for w in worlds)
+    log.info("Active worlds by type: %s",
+             ", ".join(f"{t}={n}" for t, n in sorted(by_type.items(), key=lambda x: str(x[0]))))
 
     worlds.sort(key=lambda w: w["name"])
     return worlds
@@ -147,8 +175,8 @@ def main():
     parser.add_argument("--into", metavar="WORLDS_JSON",
                         help="with --merge: the full world list to update in place")
     parser.add_argument("--domains", help=(
-        "Comma-separated subset of groups to discover (e.g. 'international' "
-        "or 'local'). Defaults to all of: " + ", ".join(sorted(ALLOWED_GROUPS))
+        "Comma-separated subset of groups to discover (e.g. 'international', "
+        "'local' or 'special'). Defaults to all of: " + ", ".join(sorted(ALLOWED_GROUPS))
     ))
     args = parser.parse_args()
 

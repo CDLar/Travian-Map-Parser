@@ -5,8 +5,9 @@ on:
       domains:
         description: >
           Comma-separated group subset to sync: international, europe,
-          america, asia, arabics, or local (all national servers, e.g. cz/pt).
-          Leave empty for the full set.
+          america, asia, arabics, local (all national servers, e.g. cz/pt),
+          or special (RoG, Community Week, tournament finals and other
+          non-standard worlds). Leave empty for the full set.
         required: false
         default: ''
 
@@ -129,6 +130,10 @@ jobs:
           SQL_URL:    ${{ matrix.url }}
           WORLD_LABEL: ${{ matrix.label }}
           WORLD_SPEED: ${{ matrix.speed }}
+          WORLD_GROUP: ${{ matrix.group }}
+          WORLD_TYPE:  ${{ matrix.type }}
+          WORLD_START: ${{ matrix.start }}
+          WORLDS_SOURCE: ${{ needs.setup.outputs.worlds_source }}
           DB_HOST:     ${{ secrets.DB_HOST }}
           DB_PORT:     ${{ secrets.DB_PORT }}
           DB_NAME:     ${{ secrets.DB_NAME }}

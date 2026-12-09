@@ -291,13 +291,19 @@
     "name": "international11",
     "url": "https://ts11.x1.international.travian.com/map.sql",
     "label": "International 11",
-    "speed": 1
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1787670000
   },
   {
     "name": "international12",
     "url": "https://ts12.x1.international.travian.com/map.sql",
     "label": "International 12",
-    "speed": 1
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1790002800
   },
   {
     "name": "international15",
@@ -312,13 +318,19 @@
     "name": "international2",
     "url": "https://ts2.x1.international.travian.com/map.sql",
     "label": "International 2",
-    "speed": 1
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1778166000
   },
   {
     "name": "international21",
     "url": "https://ts21.x2.international.travian.com/map.sql",
     "label": "International 21",
-    "speed": 2
+    "speed": 2,
+    "group": "international",
+    "type": "normal",
+    "start": 1793721600
   },
   {
     "name": "international24",
@@ -342,19 +354,28 @@
     "name": "international3",
     "url": "https://ts3.x1.international.travian.com/map.sql",
     "label": "International 3",
-    "speed": 1
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1780326000
   },
   {
     "name": "international30",
     "url": "https://ts30.x3.international.travian.com/map.sql",
     "label": "International 30",
-    "speed": 3
+    "speed": 3,
+    "group": "international",
+    "type": "normal",
+    "start": 1793203200
   },
   {
     "name": "international33",
     "url": "https://ts33.x3.international.travian.com/map.sql",
     "label": "International 33",
-    "speed": 3
+    "speed": 3,
+    "group": "international",
+    "type": "normal",
+    "start": 1790953200
   },
   {
     "name": "international35",
@@ -369,19 +390,28 @@
     "name": "international4",
     "url": "https://ts4.x1.international.travian.com/map.sql",
     "label": "International 4",
-    "speed": 1
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1783004400
   },
   {
     "name": "international5",
     "url": "https://ts5.x1.international.travian.com/map.sql",
     "label": "International 5",
-    "speed": 1
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1785250800
   },
   {
     "name": "international50",
     "url": "https://ts50.x5.international.travian.com/map.sql",
     "label": "International 50",
-    "speed": 5
+    "speed": 5,
+    "group": "international",
+    "type": "normal",
+    "start": 1793980800
   },
   {
     "name": "international54",
@@ -396,7 +426,10 @@
     "name": "international6",
     "url": "https://ts6.x1.international.travian.com/map.sql",
     "label": "International 6",
-    "speed": 1
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1792508400
   },
   {
     "name": "international62",
@@ -411,7 +444,19 @@
     "name": "international7",
     "url": "https://ts7.x1.international.travian.com/map.sql",
     "label": "International 7",
-    "speed": 1
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1794931200
+  },
+  {
+    "name": "international8",
+    "url": "https://ts8.x1.international.travian.com/map.sql",
+    "label": "International 8",
+    "speed": 1,
+    "group": "international",
+    "type": "normal",
+    "start": 1796745600
   },
   {
     "name": "pl30",

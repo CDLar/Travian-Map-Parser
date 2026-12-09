@@ -75,13 +75,19 @@
     "name": "arabics1",
     "url": "https://ts1.x1.arabics.travian.com/map.sql",
     "label": "Arabics 1",
-    "speed": 1
+    "speed": 1,
+    "group": "arabics",
+    "type": "normal",
+    "start": 1785931200
   },
   {
     "name": "arabics100",
     "url": "https://ts100.x10.arabics.travian.com/map.sql",
     "label": "Arabics 100",
-    "speed": 10
+    "speed": 10,
+    "group": "arabics",
+    "type": "normal",
+    "start": 1795438800
   },
   {
     "name": "arabics15",
@@ -96,13 +102,10 @@
     "name": "arabics2",
     "url": "https://ts2.x1.arabics.travian.com/map.sql",
     "label": "Arabics 2",
-    "speed": 1
-  },
-  {
-    "name": "arabics21",
-    "url": "https://ts21.x2.arabics.travian.com/map.sql",
-    "label": "Arabics 21",
-    "speed": 2
+    "speed": 1,
+    "group": "arabics",
+    "type": "normal",
+    "start": 1788350400
   },
   {
     "name": "arabics25",
@@ -117,25 +120,37 @@
     "name": "arabics3",
     "url": "https://ts3.x1.arabics.travian.com/map.sql",
     "label": "Arabics 3",
-    "speed": 1
+    "speed": 1,
+    "group": "arabics",
+    "type": "normal",
+    "start": 1791288000
   },
   {
     "name": "arabics4",
     "url": "https://ts4.x1.arabics.travian.com/map.sql",
     "label": "Arabics 4",
-    "speed": 1
+    "speed": 1,
+    "group": "arabics",
+    "type": "normal",
+    "start": 1794315600
   },
   {
     "name": "arabics8",
     "url": "https://ts8.x1.arabics.travian.com/map.sql",
     "label": "Arabics 8",
-    "speed": 1
+    "speed": 1,
+    "group": "arabics",
+    "type": "normal",
+    "start": 1779883200
   },
   {
     "name": "arabics9",
     "url": "https://ts9.x1.arabics.travian.com/map.sql",
     "label": "Arabics 9",
-    "speed": 1
+    "speed": 1,
+    "group": "arabics",
+    "type": "normal",
+    "start": 1782734400
   },
   {
     "name": "asia15",

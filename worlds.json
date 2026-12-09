@@ -3,13 +3,19 @@
     "name": "america1",
     "url": "https://ts1.x1.america.travian.com/map.sql",
     "label": "America 1",
-    "speed": 1
+    "speed": 1,
+    "group": "america",
+    "type": "normal",
+    "start": 1785340800
   },
   {
     "name": "america10",
     "url": "https://ts10.x1.america.travian.com/map.sql",
     "label": "America 10",
-    "speed": 1
+    "speed": 1,
+    "group": "america",
+    "type": "normal",
+    "start": 1790784000
   },
   {
     "name": "america15",
@@ -24,13 +30,19 @@
     "name": "america2",
     "url": "https://ts2.x1.america.travian.com/map.sql",
     "label": "America 2",
-    "speed": 1
+    "speed": 1,
+    "group": "america",
+    "type": "normal",
+    "start": 1793811600
   },
   {
     "name": "america20",
     "url": "https://ts20.x2.america.travian.com/map.sql",
     "label": "America 20",
-    "speed": 2
+    "speed": 2,
+    "group": "america",
+    "type": "normal",
+    "start": 1791475200
   },
   {
     "name": "america25",
@@ -45,31 +57,55 @@
     "name": "america3",
     "url": "https://ts3.x1.america.travian.com/map.sql",
     "label": "America 3",
-    "speed": 1
+    "speed": 1,
+    "group": "america",
+    "type": "normal",
+    "start": 1796317200
   },
   {
     "name": "america30",
     "url": "https://ts30.x3.america.travian.com/map.sql",
     "label": "America 30",
-    "speed": 3
+    "speed": 3,
+    "group": "america",
+    "type": "normal",
+    "start": 1794589200
+  },
+  {
+    "name": "america50",
+    "url": "https://ts50.x5.america.travian.com/map.sql",
+    "label": "America 50",
+    "speed": 5,
+    "group": "america",
+    "type": "normal",
+    "start": 1796662800
   },
   {
     "name": "america7",
     "url": "https://ts7.x1.america.travian.com/map.sql",
     "label": "America 7",
-    "speed": 1
+    "speed": 1,
+    "group": "america",
+    "type": "normal",
+    "start": 1779811200
   },
   {
     "name": "america8",
     "url": "https://ts8.x1.america.travian.com/map.sql",
     "label": "America 8",
-    "speed": 1
+    "speed": 1,
+    "group": "america",
+    "type": "normal",
+    "start": 1782316800
   },
   {
     "name": "america9",
     "url": "https://ts9.x1.america.travian.com/map.sql",
     "label": "America 9",
-    "speed": 1
+    "speed": 1,
+    "group": "america",
+    "type": "normal",
+    "start": 1787760000
   },
   {
     "name": "arabics1",

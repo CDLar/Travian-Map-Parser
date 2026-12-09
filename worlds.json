@@ -282,13 +282,19 @@
     "name": "cz1",
     "url": "https://czsk.x1.czsk.travian.com/map.sql",
     "label": "Travian CZSK",
-    "speed": 1
+    "speed": 1,
+    "group": "local",
+    "type": "LocalServer",
+    "start": 1779346800
   },
   {
     "name": "de20",
     "url": "https://wimpel.x2.germany.travian.com/map.sql",
     "label": "Travian Wimpel (DE)",
-    "speed": 2
+    "speed": 2,
+    "group": "local",
+    "type": "LocalServer",
+    "start": 1792656000
   },
   {
     "name": "europe1",
@@ -564,18 +570,27 @@
     "name": "pl30",
     "url": "https://husaria.x3.poland.travian.com/map.sql",
     "label": "Travian Husaria (PL)",
-    "speed": 3
+    "speed": 3,
+    "group": "local",
+    "type": "LocalServer",
+    "start": 1793264400
   },
   {
     "name": "si1",
     "url": "https://united.x1.balkans.travian.com/map.sql",
     "label": "Travian United",
-    "speed": 1
+    "speed": 1,
+    "group": "local",
+    "type": "LocalServer",
+    "start": 1779865200
   },
   {
     "name": "tr30",
     "url": "https://alpler.x3.turkey.travian.com/map.sql",
     "label": "Travian Alpler (TR)",
-    "speed": 3
+    "speed": 3,
+    "group": "local",
+    "type": "LocalServer",
+    "start": 1793379600
   }
 ]

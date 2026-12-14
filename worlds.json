@@ -360,15 +360,6 @@
     "start": 1794841200
   },
   {
-    "name": "europe4",
-    "url": "https://ts4.x1.europe.travian.com/map.sql",
-    "label": "Europe 4",
-    "speed": 1,
-    "group": "europe",
-    "type": "normal",
-    "start": 1779285600
-  },
-  {
     "name": "europe5",
     "url": "https://ts5.x1.europe.travian.com/map.sql",
     "label": "Europe 5",

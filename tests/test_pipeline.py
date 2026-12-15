@@ -134,6 +134,116 @@ def test_recovery_after_dip_counts_as_growth():
     assert m["is_inactive"] is False
 
 
+def test_village_loss_does_not_make_active_player_inactive():
+    # Lost a 600-pop village on the 27th (total drops) but kept building
+    # elsewhere every day: organic growth shows the activity.
+    totals = {"7": [(D(2026, 8, 25), 2000, 40), (D(2026, 8, 26), 2040, 40),
+                    (D(2026, 8, 27), 1470, 30), (D(2026, 8, 28), 1500, 30)]}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["net_change"] == 100          # 40 + 30 + 30; the first row is the baseline
+    assert m["last_growth_date"] == D(2026, 8, 28)
+    assert m["is_inactive"] is False
+
+
+def test_conquest_gain_does_not_make_idle_player_active():
+    # Total jumps from a conquered village, but the villages held both days didn't grow
+    totals = {"7": [(D(2026, 8, 25), 500, 0), (D(2026, 8, 26), 500, 0),
+                    (D(2026, 8, 27), 900, 0), (D(2026, 8, 28), 900, 0)]}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["net_change"] == 0
+    assert m["last_growth_date"] is None
+    assert m["is_inactive"] is True
+
+
+def test_single_growth_day_keeps_player_active():
+    # Overall decline, but one day of growth: someone is playing
+    totals = {"7": _series((24, 500), (25, 480), (26, 490), (27, 470), (28, 460))}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["net_change"] == -40
+    assert m["last_growth_date"] == D(2026, 8, 26)
+    assert m["days_since_growth"] == 2
+    assert m["is_inactive"] is False
+
+
+def test_organic_falls_back_to_total_change_per_day():
+    # Days before the organic_growth column existed (None) use the change in total
+    totals = {"7": [(D(2026, 8, 25), 500, None), (D(2026, 8, 26), 500, None),
+                    (D(2026, 8, 27), 500, None), (D(2026, 8, 28), 300, 0)]}
+    m = pipeline.compute_inactivity(totals, D(2026, 8, 28), 7, 3)["7"]
+    assert m["net_change"] == 0            # the drop to 300 was a lost village, not decline
+    assert m["is_inactive"] is True
+
+
+# ---------------------------------------------------------------------------
+# village changes: organic growth and events
+# ---------------------------------------------------------------------------
+def _vrow(village_id, player_id, population, name="V", player_name=None, x="0", y="0"):
+    r = [None] * 16
+    r[1], r[2], r[4], r[5], r[6], r[7], r[10] = (x, y, village_id, name, player_id,
+                                                 player_name or f"p{player_id}", population)
+    return tuple(r)
+
+
+def _old(*villages):
+    """villages: (village_id, player_id, population)"""
+    return {vid: {"village_id": vid, "player_id": pid, "player_name": f"p{pid}",
+                  "alliance_id": None, "alliance_tag": None, "village_name": "V",
+                  "x": 0, "y": 0, "population": pop}
+            for vid, pid, pop in villages}
+
+
+def test_organic_growth_counts_only_villages_held_both_days():
+    old = _old(("1", "7", 300), ("2", "7", 200), ("3", "9", 400))
+    rows = [_vrow("1", "7", "320"),      # +20, kept
+            _vrow("3", "7", "410"),      # conquered from 9: not organic for anyone
+            _vrow("4", "7", "50"),       # newly founded: not counted
+            _vrow("5", "11", "80")]      # new player: no village held both days
+    growth = pipeline.compute_organic_growth(old, rows)
+    assert growth == {"7": 20}           # village 2 lost: doesn't count against 7
+
+
+def test_organic_growth_reports_zero_for_idle_player():
+    growth = pipeline.compute_organic_growth(_old(("1", "7", 300)), [_vrow("1", "7", "300")])
+    assert growth == {"7": 0}
+
+
+def test_detects_conquest():
+    old = _old(("1", "7", 300), ("2", "7", 200))
+    rows = [_vrow("1", "9", "290", name="Taken", player_name="Bob"), _vrow("2", "7", "200")]
+    out = pipeline.detect_village_events(old, rows, set())
+    assert out["destroyed"] == [] and out["skipped"] == 0
+    [e] = out["conquered"]
+    assert e["event_type"] == "conquered" and e["village_id"] == "1"
+    assert (e["old_player_id"], e["new_player_id"], e["new_player_name"]) == ("7", "9", "Bob")
+    assert (e["old_population"], e["new_population"]) == (300, "290")
+    assert e["village_name"] == "Taken"
+
+
+def test_conquest_from_inactive_or_natar_is_skipped():
+    old = _old(("1", "7", 300), ("2", pipeline.NATAR_PLAYER_ID, 500), ("3", "8", 100))
+    rows = [_vrow("1", "9", "300"), _vrow("2", "9", "500"), _vrow("3", "8", "100")]
+    out = pipeline.detect_village_events(old, rows, inactive_players={"7"})
+    assert out["conquered"] == []
+    assert out["skipped"] == 2
+
+
+def test_destroyed_only_while_owner_still_plays():
+    old = _old(("1", "7", 300), ("2", "7", 200), ("3", "9", 100))
+    rows = [_vrow("2", "7", "200")]      # 1 gone, 7 still has 2; 9 left the game
+    out = pipeline.detect_village_events(old, rows, set())
+    [e] = out["destroyed"]
+    assert e["village_id"] == "1" and e["old_player_id"] == "7"
+    assert e["new_player_id"] is None
+    assert out["conquered"] == []
+
+
+def test_new_and_unchanged_villages_are_not_events():
+    old = _old(("1", "7", 300))
+    rows = [_vrow("1", "7", "350"), _vrow("2", "7", "40")]
+    out = pipeline.detect_village_events(old, rows, set())
+    assert out == {"conquered": [], "destroyed": [], "skipped": 0}
+
+
 # ---------------------------------------------------------------------------
 # _aggregate_daily_totals (village -> player rollup for population history)
 # ---------------------------------------------------------------------------

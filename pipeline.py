@@ -8,11 +8,15 @@ Postgres (Supabase) tables per game world:
     village_population_history_<world>  daily per-player population total (retained N days)
     village_inactive_<world>            per-village row carrying its player's inactivity
                                         metrics computed over a rolling window
+    village_events_<world>              conquered and destroyed villages (retained N days)
 
 Inactivity model (windowed, per player, Natars excluded):
-    net_change_7d  = sum(pop today) - sum(pop at earliest snapshot within the window)
+    daily growth   = organic_growth: the change over villages the player held on
+                     both days, so conquests won or lost don't count; days
+                     recorded before that column existed use the change in total
+    net_change_7d  = sum of daily growth after the earliest snapshot in the window
     days_tracked   = distinct snapshot dates seen for the player in the window
-    is_inactive    = net_change_7d <= 0 AND days_tracked >= MIN_TRACK_DAYS
+    is_inactive    = no day of growth in the window AND days_tracked >= MIN_TRACK_DAYS
 
 Usage:
     pip install psycopg2-binary requests python-dotenv
@@ -88,6 +92,7 @@ REBASELINE_SPREAD       = 0.10
 PRUNE_WARN_RATIO = 0.10
 
 SYNC_RUNS_RETENTION_DAYS = 90
+EVENTS_RETENTION_DAYS    = 90   # village_events_<world>: conquests / destroyed villages
 
 # Retry / timeout tuning
 FETCH_MAX_RETRIES        = 3
@@ -196,7 +201,7 @@ def parse_rows(sql_text: str) -> list[tuple]:
 # never re-run ENABLE ROW LEVEL SECURITY / DROP POLICY on the hot path.
 # ---------------------------------------------------------------------------
 def ensure_schema(cur, game_world: str):
-    """CREATE TABLE IF NOT EXISTS for one world's three tables. Cheap no-op when they exist."""
+    """CREATE TABLE IF NOT EXISTS for one world's tables. Cheap no-op when they exist."""
     latest = f"village_latest_{game_world}"
     cur.execute(sql.SQL("""
         CREATE TABLE IF NOT EXISTS {} (
@@ -218,8 +223,32 @@ def ensure_schema(cur, game_world: str):
             PRIMARY KEY (player_id, snapshot_date)
         )
     """).format(sql.Identifier(hist)))
+    # Day's change in population over the villages the player owned on both this
+    # and the previous snapshot — conquests won or lost don't move it. NULL when
+    # unknown (no previous snapshot, or no village held on both days).
+    cur.execute(sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS organic_growth INTEGER").format(
+        sql.Identifier(hist)))
     cur.execute(sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (snapshot_date)").format(
         sql.Identifier(f"{hist}_date_idx"), sql.Identifier(hist)))
+
+    events = f"village_events_{game_world}"
+    cur.execute(sql.SQL("""
+        CREATE TABLE IF NOT EXISTS {} (
+            event_date       DATE NOT NULL,
+            village_id       TEXT NOT NULL,
+            event_type       TEXT NOT NULL,
+            x INTEGER, y INTEGER, village_name TEXT,
+            old_player_id    TEXT, old_player_name TEXT,
+            old_alliance_id  TEXT, old_alliance_tag TEXT,
+            new_player_id    TEXT, new_player_name TEXT,
+            new_alliance_id  TEXT, new_alliance_tag TEXT,
+            old_population   INTEGER, new_population INTEGER,
+            PRIMARY KEY (event_date, village_id, event_type)
+        )
+    """).format(sql.Identifier(events)))
+    for col in ("old_player_id", "new_player_id"):
+        cur.execute(sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} ({})").format(
+            sql.Identifier(f"{events}_{col}_idx"), sql.Identifier(events), sql.Identifier(col)))
 
     inactive = f"village_inactive_{game_world}"
     cur.execute(sql.SQL("""
@@ -298,7 +327,8 @@ def _is_restart(recorded_start: int | None, discovered_start: int | None) -> boo
             and recorded_start != discovered_start)
 
 
-WORLD_TABLE_PREFIXES = ("village_latest", "village_population_history", "village_inactive")
+WORLD_TABLE_PREFIXES = ("village_latest", "village_population_history", "village_inactive",
+                        "village_events")
 
 
 def drop_world(cur, code: str):
@@ -422,6 +452,9 @@ class SyncReport:
     history_pruned: int | None = None
     inactive_flagged: int | None = None
     inactive_pruned: int | None = None
+    events_conquered: int | None = None
+    events_destroyed: int | None = None
+    events_skipped: int | None = None
     retries: int | None = None
 
     def absorb(self, counts: dict | None):
@@ -473,6 +506,9 @@ def ensure_sync_runs(cur):
             retries          INTEGER
         )
     """)
+    for col in ("events_conquered", "events_destroyed", "events_skipped"):
+        cur.execute(sql.SQL("ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS {} INTEGER").format(
+            sql.Identifier(col)))
     cur.execute("CREATE INDEX IF NOT EXISTS sync_runs_world_idx ON sync_runs (world, started_at DESC)")
     cur.execute("CREATE INDEX IF NOT EXISTS sync_runs_run_idx ON sync_runs (run_id)")
     cur.execute("DELETE FROM sync_runs WHERE started_at < now() - make_interval(days => %s)",
@@ -534,6 +570,151 @@ def _stage_copy(cur, stage: str, columns: list[str], rows: list[tuple]):
         sql.SQL(", ").join(sql.Identifier(c) for c in columns),
     ).as_string(cur)
     cur.copy_expert(copy_stmt, buf)
+
+
+# ---------------------------------------------------------------------------
+# Step 3a: village changes — compare yesterday's village_latest with today's
+# dump before the upsert overwrites it. Records conquests and destroyed
+# villages, and each player's organic growth for the day.
+# ---------------------------------------------------------------------------
+_OLD_COLS = ("village_id", "player_id", "player_name", "alliance_id", "alliance_tag",
+             "village_name", "x", "y", "population")
+
+
+def compute_organic_growth(old: dict, rows: list[tuple]) -> dict[str, int]:
+    """Pure. old: {village_id: {player_id, population, ...}} from the previous
+    snapshot. Returns {player_id: sum of today's minus the previous population}
+    over the villages the player owns in both. Villages won, lost or founded since
+    don't count; a player with no such village is left out (growth unknown)."""
+    growth: dict[str, int] = {}
+    for r in rows:
+        vid, pid = r[4], r[6]
+        prev = old.get(vid)
+        if pid is None or prev is None or prev["player_id"] != pid:
+            continue
+        growth[pid] = growth.get(pid, 0) + int(r[10] or 0) - int(prev["population"] or 0)
+    return growth
+
+
+def detect_village_events(old: dict, rows: list[tuple], inactive_players: set[str]) -> dict:
+    """Pure. Compares the previous snapshot with today's rows (Natars already
+    removed). Returns {"conquered": [...], "destroyed": [...], "skipped": n}:
+
+      conquered  the village now has another owner — unless the previous owner
+                 was the Natars or flagged inactive (farmed accounts, not news)
+      destroyed  the village is gone while its owner still has other villages;
+                 one whose owner is gone too means the account left, not this
+
+    Villages new today aren't events: the previous snapshot holds no Natar
+    villages, so one taken from the Natars shows up here as new."""
+    today = {r[4]: r for r in rows}
+    owners_today = {r[6] for r in rows if r[6] is not None}
+    conquered, destroyed, skipped = [], [], 0
+    for vid, prev in old.items():
+        old_pid = prev["player_id"]
+        if old_pid is None:
+            continue
+        cur = today.get(vid)
+        if cur is not None:
+            new_pid = cur[6]
+            if new_pid is None or new_pid == old_pid:
+                continue
+            if old_pid == NATAR_PLAYER_ID or old_pid in inactive_players:
+                skipped += 1
+                continue
+            conquered.append({**_event_base(vid, prev), "event_type": "conquered",
+                              "x": cur[1], "y": cur[2], "village_name": cur[5],
+                              "new_player_id": new_pid, "new_player_name": cur[7],
+                              "new_alliance_id": cur[8], "new_alliance_tag": cur[9],
+                              "new_population": cur[10]})
+        elif old_pid in owners_today and old_pid != NATAR_PLAYER_ID:
+            destroyed.append({**_event_base(vid, prev), "event_type": "destroyed"})
+    return {"conquered": conquered, "destroyed": destroyed, "skipped": skipped}
+
+
+def _event_base(vid: str, prev: dict) -> dict:
+    return {"village_id": vid, "x": prev["x"], "y": prev["y"],
+            "village_name": prev["village_name"],
+            "old_player_id": prev["player_id"], "old_player_name": prev["player_name"],
+            "old_alliance_id": prev["alliance_id"], "old_alliance_tag": prev["alliance_tag"],
+            "old_population": prev["population"],
+            "new_player_id": None, "new_player_name": None,
+            "new_alliance_id": None, "new_alliance_tag": None, "new_population": None}
+
+
+_EVENT_COLS = ["event_date", "village_id", "event_type", "x", "y", "village_name",
+               "old_player_id", "old_player_name", "old_alliance_id", "old_alliance_tag",
+               "new_player_id", "new_player_name", "new_alliance_id", "new_alliance_tag",
+               "old_population", "new_population"]
+
+
+def record_village_changes(cur, game_world: str, today: datetime.date, rows: list[tuple]) -> dict:
+    """Runs in the village_latest step's transaction, before the upsert, so the
+    comparison and the overwrite commit together. A same-day re-run compares
+    against today's state: it finds no new events, and keeps the organic growth
+    the first run stored."""
+    latest = f"village_latest_{game_world}"
+    cur.execute(sql.SQL("SELECT {} FROM {}").format(
+        sql.SQL(", ").join(sql.Identifier(c) for c in _OLD_COLS), sql.Identifier(latest)))
+    old = {r[0]: dict(zip(_OLD_COLS, r)) for r in cur.fetchall()}
+    counts = {"events_conquered": 0, "events_destroyed": 0, "events_skipped": 0}
+    if not old:
+        log.info("village changes: no previous snapshot — nothing to compare yet")
+        return {**counts, "warnings": []}
+
+    cur.execute(sql.SQL("SELECT DISTINCT player_id FROM {} WHERE is_inactive").format(
+        sql.Identifier(f"village_inactive_{game_world}")))
+    inactive_players = {r[0] for r in cur.fetchall()}
+
+    found = detect_village_events(old, rows, inactive_players)
+    warnings = []
+    # A partial dump that slipped past the guard would read as mass destruction
+    if _prune_is_unusual(len(found["destroyed"]), len(rows), True):
+        warnings.append(f"{len(found['destroyed']):,} villages looked destroyed — "
+                        "too many to trust, destroyed events not recorded")
+        found["destroyed"] = []
+
+    events = found["conquered"] + found["destroyed"]
+    if events:
+        _stage_copy(cur, "_stg_events", _EVENT_COLS,
+                    [tuple(today.isoformat() if c == "event_date" else e[c] for c in _EVENT_COLS)
+                     for e in events])
+        cur.execute(sql.SQL("""
+            INSERT INTO {} ({cols})
+            SELECT event_date::date, village_id, event_type,
+                   nullif(x,'')::int, nullif(y,'')::int, nullif(village_name,''),
+                   nullif(old_player_id,''), nullif(old_player_name,''),
+                   nullif(old_alliance_id,''), nullif(old_alliance_tag,''),
+                   nullif(new_player_id,''), nullif(new_player_name,''),
+                   nullif(new_alliance_id,''), nullif(new_alliance_tag,''),
+                   nullif(old_population,'')::int, nullif(new_population,'')::int
+            FROM _stg_events
+            ON CONFLICT (event_date, village_id, event_type) DO NOTHING
+        """).format(sql.Identifier(f"village_events_{game_world}"),
+                    cols=sql.SQL(", ").join(sql.Identifier(c) for c in _EVENT_COLS)))
+    cur.execute(sql.SQL("DELETE FROM {} WHERE event_date < %s").format(
+        sql.Identifier(f"village_events_{game_world}")),
+        ((today - datetime.timedelta(days=EVENTS_RETENTION_DAYS)).isoformat(),))
+
+    growth = compute_organic_growth(old, rows)
+    if growth:
+        _stage_copy(cur, "_stg_growth", ["player_id", "snapshot_date", "organic_growth"],
+                    [(pid, today.isoformat(), g) for pid, g in growth.items()])
+        # population is filled in by the population_history step; until then the
+        # row is ignored by the inactivity read
+        cur.execute(sql.SQL("""
+            INSERT INTO {} (player_id, snapshot_date, organic_growth)
+            SELECT player_id, snapshot_date::date, organic_growth::int FROM _stg_growth
+            ON CONFLICT (player_id, snapshot_date) DO NOTHING
+        """).format(sql.Identifier(f"village_population_history_{game_world}")))
+
+    counts = {"events_conquered": len(found["conquered"]),
+              "events_destroyed": len(found["destroyed"]),
+              "events_skipped": found["skipped"]}
+    log.info(f"village changes: {counts['events_conquered']} conquered, "
+             f"{counts['events_destroyed']} destroyed, {counts['events_skipped']} conquests "
+             f"skipped (Natar/inactive owner); organic growth for {len(growth):,} players")
+    return {**counts, "warnings": warnings}
 
 
 # ---------------------------------------------------------------------------
@@ -630,7 +811,13 @@ def upsert_population_history(cur, game_world: str, today: datetime.date, rows: 
 # ---------------------------------------------------------------------------
 def compute_inactivity(player_totals: dict, today: datetime.date,
                        window_days: int, min_track_days: int) -> dict:
-    """Pure. player_totals: {player_id: [(snapshot_date, total_pop), ...]}.
+    """Pure. player_totals: {player_id: [(snapshot_date, total_pop, organic_growth), ...]}
+    (organic_growth may be None, or the tuple a 2-tuple, when not recorded).
+
+    Each snapshot after the window's earliest is one step of growth: its
+    organic_growth when known, else the change in total since the previous one.
+    A player with no step of growth is inactive once tracked long enough —
+    so losing villages to conquest no longer makes an active player look idle.
 
     Returns {player_id: {net_change, days_tracked, last_growth_date,
                          days_since_growth, is_inactive}}.
@@ -640,20 +827,20 @@ def compute_inactivity(player_totals: dict, today: datetime.date,
     for pid, series in player_totals.items():
         if pid == NATAR_PLAYER_ID or pid is None:
             continue
-        pts = sorted((d, int(p)) for d, p in series if d >= cutoff)
+        pts = sorted((p[0], int(p[1]), p[2] if len(p) > 2 else None)
+                     for p in series if p[0] >= cutoff)
         if not pts:
             continue
-        baseline_date, baseline_total = pts[0]
-        current_total = pts[-1][1]
+        baseline_date = pts[0][0]
         days_tracked = len(pts)
-        net_change = current_total - baseline_total
 
+        net_change = 0
         last_growth_date = None
-        prev_total = None
-        for d, p in pts:
-            if prev_total is not None and p > prev_total:
+        for (_, prev_total, _), (d, total, organic) in zip(pts, pts[1:]):
+            step = organic if organic is not None else total - prev_total
+            net_change += step
+            if step > 0:
                 last_growth_date = d
-            prev_total = p
 
         if last_growth_date is not None:
             days_since_growth = (today - last_growth_date).days
@@ -665,7 +852,7 @@ def compute_inactivity(player_totals: dict, today: datetime.date,
             "days_tracked": days_tracked,
             "last_growth_date": last_growth_date,
             "days_since_growth": days_since_growth,
-            "is_inactive": net_change <= 0 and days_tracked >= min_track_days,
+            "is_inactive": last_growth_date is None and days_tracked >= min_track_days,
         }
     return out
 
@@ -676,13 +863,13 @@ def recompute_village_inactive(cur, game_world: str, today: datetime.date, rows:
     cutoff = (today - datetime.timedelta(days=WINDOW_DAYS)).isoformat()
 
     cur.execute(sql.SQL("""
-        SELECT player_id, snapshot_date, COALESCE(population, 0)::bigint
+        SELECT player_id, snapshot_date, population::bigint, organic_growth
         FROM {}
-        WHERE snapshot_date >= %s AND player_id <> %s
+        WHERE snapshot_date >= %s AND player_id <> %s AND population IS NOT NULL
     """).format(sql.Identifier(hist_table)), (cutoff, NATAR_PLAYER_ID))
     player_totals: dict = defaultdict(list)
-    for pid, d, total in cur.fetchall():
-        player_totals[pid].append((d, int(total)))
+    for pid, d, total, organic in cur.fetchall():
+        player_totals[pid].append((d, int(total), organic))
 
     metrics = compute_inactivity(player_totals, today, WINDOW_DAYS, MIN_TRACK_DAYS)
 
@@ -981,7 +1168,7 @@ def bootstrap(reset: bool):
                             sql.Identifier(f"{pref}_{gw}")))
                     log.info(f"  [reset] dropped village_inactive_{gw}, village_population_history_{gw}")
                 ensure_schema(cur, gw)
-                for pref in ("village_latest", "village_population_history", "village_inactive"):
+                for pref in WORLD_TABLE_PREFIXES:
                     ensure_rls_policy(cur, f"{pref}_{gw}")
                 tune_autovacuum(cur, gw)
         log.info(f"Bootstrap complete for {len(worlds)} worlds")
@@ -1095,8 +1282,18 @@ def sync_world():
             report.warnings.append(msg)
             annotate("warning", f"{game_world}: dump size dropped", msg)
 
-        conn = run_step("village_latest", conn,
-                        lambda cur: report.absorb(upsert_village_latest(cur, game_world, today, rows)))
+        changes: dict = {}
+
+        def latest_step(cur):
+            changes.clear()
+            changes.update(record_village_changes(cur, game_world, today, rows))
+            report.absorb(upsert_village_latest(cur, game_world, today, rows))
+
+        conn = run_step("village_latest", conn, latest_step)
+        for msg in changes.pop("warnings"):
+            report.warnings.append(msg)
+            annotate("warning", f"{game_world}: village events", msg)
+        report.absorb(changes)
         if _prune_is_unusual(report.latest_pruned, len(rows), report.baseline is not None):
             msg = (f"pruned {report.latest_pruned:,} villages "
                    f"({report.latest_pruned / (len(rows) + report.latest_pruned):.1%} of the table) — "

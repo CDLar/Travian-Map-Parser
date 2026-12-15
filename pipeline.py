@@ -92,7 +92,7 @@ REBASELINE_SPREAD       = 0.10
 PRUNE_WARN_RATIO = 0.10
 
 SYNC_RUNS_RETENTION_DAYS = 90
-EVENTS_RETENTION_DAYS    = 90   # village_events_<world>: conquests / destroyed villages
+EVENTS_RETENTION_DAYS    = 30   # village_events_<world>: conquests / destroyed villages
 
 # Retry / timeout tuning
 FETCH_MAX_RETRIES        = 3

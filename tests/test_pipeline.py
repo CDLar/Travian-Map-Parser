@@ -237,6 +237,41 @@ def test_destroyed_only_while_owner_still_plays():
     assert out["conquered"] == []
 
 
+def test_conquest_within_same_alliance_is_skipped():
+    old = _old(("1", "7", 300), ("2", "7", 200), ("3", "7", 100))
+    old["1"]["alliance_id"] = old["2"]["alliance_id"] = old["3"]["alliance_id"] = "42"
+    same, other, none_ = (list(_vrow(v, "9", "100")) for v in ("1", "2", "3"))
+    same[8], other[8], none_[8] = "42", "43", "0"
+    rows = [tuple(same), tuple(other), tuple(none_)]
+    out = pipeline.detect_village_events(old, rows, set())
+    assert sorted(e["village_id"] for e in out["conquered"]) == ["2", "3"]
+    assert out["skipped"] == 1
+
+
+def test_allianceless_players_are_not_one_alliance():
+    old = _old(("1", "7", 300), ("2", "7", 200))
+    old["1"]["alliance_id"] = "0"
+    taken = list(_vrow("1", "9", "300")); taken[8] = "0"
+    out = pipeline.detect_village_events(old, [tuple(taken), _vrow("2", "7", "200")], set())
+    assert len(out["conquered"]) == 1 and out["skipped"] == 0
+
+
+def test_single_village_player_is_never_conquered_or_destroyed():
+    # 7 had one village, now held by 9; 8 had one village, gone, yet 8 still
+    # appears (new village id) — neither is a real conquest or destruction
+    old = _old(("1", "7", 300), ("2", "8", 200))
+    rows = [_vrow("1", "9", "300"), _vrow("5", "8", "200")]
+    out = pipeline.detect_village_events(old, rows, set())
+    assert out["conquered"] == [] and out["destroyed"] == []
+    assert out["skipped"] == 1
+
+
+def test_single_village_player_quitting_is_not_destroyed():
+    old = _old(("1", "7", 300), ("2", "9", 200))
+    out = pipeline.detect_village_events(old, [_vrow("2", "9", "200")], set())
+    assert out == {"conquered": [], "destroyed": [], "skipped": 0}
+
+
 def test_new_and_unchanged_villages_are_not_events():
     old = _old(("1", "7", 300))
     rows = [_vrow("1", "7", "350"), _vrow("2", "7", "40")]

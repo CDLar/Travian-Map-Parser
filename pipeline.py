@@ -601,14 +601,23 @@ def detect_village_events(old: dict, rows: list[tuple], inactive_players: set[st
     removed). Returns {"conquered": [...], "destroyed": [...], "skipped": n}:
 
       conquered  the village now has another owner — unless the previous owner
-                 was the Natars or flagged inactive (farmed accounts, not news)
+                 was the Natars or flagged inactive (farmed accounts, not news),
+                 or old and new owner share an alliance (an internal handover)
       destroyed  the village is gone while its owner still has other villages;
                  one whose owner is gone too means the account left, not this
+
+    A player's last village can be neither conquered nor destroyed in the game,
+    so a change to the village of a player who held only one yesterday is never
+    an event (it's an account leaving or a data artifact).
 
     Villages new today aren't events: the previous snapshot holds no Natar
     villages, so one taken from the Natars shows up here as new."""
     today = {r[4]: r for r in rows}
     owners_today = {r[6] for r in rows if r[6] is not None}
+    old_village_counts: dict[str, int] = {}
+    for prev in old.values():
+        if prev["player_id"] is not None:
+            old_village_counts[prev["player_id"]] = old_village_counts.get(prev["player_id"], 0) + 1
     conquered, destroyed, skipped = [], [], 0
     for vid, prev in old.items():
         old_pid = prev["player_id"]
@@ -619,7 +628,9 @@ def detect_village_events(old: dict, rows: list[tuple], inactive_players: set[st
             new_pid = cur[6]
             if new_pid is None or new_pid == old_pid:
                 continue
-            if old_pid == NATAR_PLAYER_ID or old_pid in inactive_players:
+            if (old_pid == NATAR_PLAYER_ID or old_pid in inactive_players
+                    or old_village_counts[old_pid] <= 1
+                    or _same_alliance(prev["alliance_id"], cur[8])):
                 skipped += 1
                 continue
             conquered.append({**_event_base(vid, prev), "event_type": "conquered",
@@ -627,9 +638,17 @@ def detect_village_events(old: dict, rows: list[tuple], inactive_players: set[st
                               "new_player_id": new_pid, "new_player_name": cur[7],
                               "new_alliance_id": cur[8], "new_alliance_tag": cur[9],
                               "new_population": cur[10]})
-        elif old_pid in owners_today and old_pid != NATAR_PLAYER_ID:
+        elif (old_pid in owners_today and old_pid != NATAR_PLAYER_ID
+                and old_village_counts[old_pid] > 1):
             destroyed.append({**_event_base(vid, prev), "event_type": "destroyed"})
     return {"conquered": conquered, "destroyed": destroyed, "skipped": skipped}
+
+
+def _same_alliance(old_aid, new_aid) -> bool:
+    """Both in the same real alliance. The dump marks no alliance as 0, and two
+    allianceless players aren't allies."""
+    no_alliance = (None, "", "0", 0)
+    return old_aid not in no_alliance and str(old_aid) == str(new_aid)
 
 
 def _event_base(vid: str, prev: dict) -> dict:
@@ -713,7 +732,7 @@ def record_village_changes(cur, game_world: str, today: datetime.date, rows: lis
               "events_skipped": found["skipped"]}
     log.info(f"village changes: {counts['events_conquered']} conquered, "
              f"{counts['events_destroyed']} destroyed, {counts['events_skipped']} conquests "
-             f"skipped (Natar/inactive owner); organic growth for {len(growth):,} players")
+             f"skipped (Natar/inactive/same-alliance/single-village owner); organic growth for {len(growth):,} players")
     return {**counts, "warnings": warnings}
 
 

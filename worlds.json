@@ -342,6 +342,15 @@
     "start": 1788876000
   },
   {
+    "name": "europe20",
+    "url": "https://ts20.x2.europe.travian.com/map.sql",
+    "label": "Europe 20",
+    "speed": 2,
+    "group": "europe",
+    "type": "normal",
+    "start": 1797346800
+  },
+  {
     "name": "europe25",
     "url": "https://rog.x2.europe.travian.com/map.sql",
     "label": "Europe - x2 (RoG)",

@@ -288,15 +288,6 @@
     "start": 1792569600
   },
   {
-    "name": "cz1",
-    "url": "https://czsk.x1.czsk.travian.com/map.sql",
-    "label": "Travian CZSK",
-    "speed": 1,
-    "group": "local",
-    "type": "LocalServer",
-    "start": 1779346800
-  },
-  {
     "name": "de20",
     "url": "https://wimpel.x2.germany.travian.com/map.sql",
     "label": "Travian Wimpel (DE)",

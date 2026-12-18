@@ -162,6 +162,15 @@
     "start": 1791288000
   },
   {
+    "name": "arabics31",
+    "url": "https://ts31.x3.arabics.travian.com/map.sql",
+    "label": "Arabics 31",
+    "speed": 3,
+    "group": "arabics",
+    "type": "normal",
+    "start": 1797512400
+  },
+  {
     "name": "arabics4",
     "url": "https://ts4.x1.arabics.travian.com/map.sql",
     "label": "Arabics 4",

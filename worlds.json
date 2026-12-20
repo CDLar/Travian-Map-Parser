@@ -513,15 +513,6 @@
     "start": 1785250800
   },
   {
-    "name": "international50",
-    "url": "https://ts50.x5.international.travian.com/map.sql",
-    "label": "International 50",
-    "speed": 5,
-    "group": "international",
-    "type": "normal",
-    "start": 1793980800
-  },
-  {
     "name": "international54",
     "url": "https://cw.x5.international.travian.com/map.sql",
     "label": "Built for Battle x5 (CW)",

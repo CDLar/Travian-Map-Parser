@@ -117,15 +117,6 @@
     "start": 1785931200
   },
   {
-    "name": "arabics100",
-    "url": "https://ts100.x10.arabics.travian.com/map.sql",
-    "label": "Arabics 100",
-    "speed": 10,
-    "group": "arabics",
-    "type": "normal",
-    "start": 1795438800
-  },
-  {
     "name": "arabics15",
     "url": "https://rog.x1.arabics.travian.com/map.sql",
     "label": "Arabics - x1 (RoG)",

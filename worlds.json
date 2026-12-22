@@ -333,6 +333,15 @@
     "start": 1788876000
   },
   {
+    "name": "europe2",
+    "url": "https://ts2.x1.europe.travian.com/map.sql",
+    "label": "Europe 2",
+    "speed": 1,
+    "group": "europe",
+    "type": "normal",
+    "start": 1797865200
+  },
+  {
     "name": "europe20",
     "url": "https://ts20.x2.europe.travian.com/map.sql",
     "label": "Europe 20",

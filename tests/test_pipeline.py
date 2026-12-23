@@ -280,6 +280,69 @@ def test_new_and_unchanged_villages_are_not_events():
 
 
 # ---------------------------------------------------------------------------
+# ban-penalty detection
+# ---------------------------------------------------------------------------
+def test_uniform_drop_is_a_penalty():
+    old = _old(("1", "7", 1000), ("2", "7", 500), ("3", "7", 300))
+    taken = list(_vrow("1", "7", "700", player_name="Alice")); taken[8], taken[9] = "42", "ALLY"
+    rows = [tuple(taken), _vrow("2", "7", "352"), _vrow("3", "7", "207")]
+    [p] = pipeline.detect_penalties(old, rows)
+    assert (p["player_id"], p["player_name"], p["alliance_id"], p["alliance_tag"]) == \
+        ("7", "Alice", "42", "ALLY")
+    assert p["villages"] == 3
+    assert (p["old_population"], p["new_population"], p["population_lost"]) == (1800, 1259, 541)
+    assert p["penalty_pct"] == 30.0
+    assert p["spread_pct"] <= 3.0
+
+
+def test_catapulted_village_is_not_a_penalty():
+    # one village hit hard, the rest untouched or growing
+    old = _old(("1", "7", 1000), ("2", "7", 500))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "600"), _vrow("2", "7", "505")]) == []
+    # every village shrank, but by very different shares
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "600"), _vrow("2", "7", "450")]) == []
+
+
+def test_penalty_needs_two_judged_villages():
+    # a single village can't show uniformity
+    assert pipeline.detect_penalties(_old(("1", "7", 1000)), [_vrow("1", "7", "500")]) == []
+    # small villages don't count toward the judged set
+    old = _old(("1", "7", 1000), ("2", "7", 60))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "500"), _vrow("2", "7", "20")]) == []
+
+
+def test_small_villages_are_not_judged_but_must_still_shrink():
+    old = _old(("1", "7", 1000), ("2", "7", 800), ("3", "7", 40))
+    # the 40-pop village drops a rounded 25% instead of 10%: ignored for spread
+    [p] = pipeline.detect_penalties(old, [_vrow("1", "7", "900"), _vrow("2", "7", "720"),
+                                          _vrow("3", "7", "30")])
+    assert p["penalty_pct"] == 10.0 and p["population_lost"] == 190
+    # ...but if it grew, the player wasn't cut everywhere
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "900"), _vrow("2", "7", "720"),
+                                           _vrow("3", "7", "45")]) == []
+
+
+def test_small_uniform_dip_is_not_a_penalty():
+    old = _old(("1", "7", 1000), ("2", "7", 500))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "980"), _vrow("2", "7", "490")]) == []
+
+
+def test_conquered_and_new_villages_are_ignored_for_penalties():
+    old = _old(("1", "7", 1000), ("2", "7", 500), ("3", "7", 400))
+    rows = [_vrow("1", "7", "500"), _vrow("2", "7", "250"),
+            _vrow("3", "9", "400"),                 # lost to 9: not 7's, and 9 didn't hold it
+            _vrow("4", "7", "80")]                  # founded today
+    [p] = pipeline.detect_penalties(old, rows)
+    assert p["player_id"] == "7" and p["villages"] == 2 and p["penalty_pct"] == 50.0
+
+
+def test_mass_penalties_are_distrusted():
+    assert not pipeline._penalties_are_unusual(10, 20)       # a handful is always believed
+    assert pipeline._penalties_are_unusual(11, 100)
+    assert not pipeline._penalties_are_unusual(11, 1000)     # a ban wave on a big world
+
+
+# ---------------------------------------------------------------------------
 # _aggregate_daily_totals (village -> player rollup for population history)
 # ---------------------------------------------------------------------------
 def _row(village_id, player_id, population):

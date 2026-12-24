@@ -297,43 +297,53 @@ def test_uniform_drop_is_a_penalty():
 
 def test_catapulted_village_is_not_a_penalty():
     # one village hit hard, the rest untouched or growing
-    old = _old(("1", "7", 1000), ("2", "7", 500))
-    assert pipeline.detect_penalties(old, [_vrow("1", "7", "600"), _vrow("2", "7", "505")]) == []
+    old = _old(("1", "7", 1000), ("2", "7", 500), ("3", "7", 400))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "600"), _vrow("2", "7", "505"),
+                                           _vrow("3", "7", "400")]) == []
     # every village shrank, but by very different shares
-    assert pipeline.detect_penalties(old, [_vrow("1", "7", "600"), _vrow("2", "7", "450")]) == []
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "600"), _vrow("2", "7", "450"),
+                                           _vrow("3", "7", "360")]) == []
 
 
-def test_penalty_needs_two_judged_villages():
+def test_penalty_needs_three_judged_villages():
     # a single village can't show uniformity
     assert pipeline.detect_penalties(_old(("1", "7", 1000)), [_vrow("1", "7", "500")]) == []
+    # two can match by chance, e.g. both catapulted at once
+    old = _old(("1", "7", 1000), ("2", "7", 500))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "500"), _vrow("2", "7", "250")]) == []
     # small villages don't count toward the judged set
-    old = _old(("1", "7", 1000), ("2", "7", 60))
-    assert pipeline.detect_penalties(old, [_vrow("1", "7", "500"), _vrow("2", "7", "20")]) == []
+    old = _old(("1", "7", 1000), ("2", "7", 800), ("3", "7", 60))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "500"), _vrow("2", "7", "400"),
+                                           _vrow("3", "7", "20")]) == []
 
 
 def test_small_villages_are_not_judged_but_must_still_shrink():
-    old = _old(("1", "7", 1000), ("2", "7", 800), ("3", "7", 40))
+    old = _old(("1", "7", 1000), ("2", "7", 800), ("4", "7", 500), ("3", "7", 40))
     # the 40-pop village drops a rounded 25% instead of 10%: ignored for spread
     [p] = pipeline.detect_penalties(old, [_vrow("1", "7", "900"), _vrow("2", "7", "720"),
-                                          _vrow("3", "7", "30")])
-    assert p["penalty_pct"] == 10.0 and p["population_lost"] == 190
+                                          _vrow("4", "7", "450"), _vrow("3", "7", "30")])
+    assert p["penalty_pct"] == 10.0 and p["population_lost"] == 240
     # ...but if it grew, the player wasn't cut everywhere
     assert pipeline.detect_penalties(old, [_vrow("1", "7", "900"), _vrow("2", "7", "720"),
-                                           _vrow("3", "7", "45")]) == []
+                                           _vrow("4", "7", "450"), _vrow("3", "7", "45")]) == []
 
 
 def test_small_uniform_dip_is_not_a_penalty():
-    old = _old(("1", "7", 1000), ("2", "7", 500))
-    assert pipeline.detect_penalties(old, [_vrow("1", "7", "980"), _vrow("2", "7", "490")]) == []
+    old = _old(("1", "7", 1000), ("2", "7", 500), ("3", "7", 400))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "980"), _vrow("2", "7", "490"),
+                                           _vrow("3", "7", "392")]) == []
+    # 6% is too far below Travian's smallest ban (10%) to be one
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "940"), _vrow("2", "7", "470"),
+                                           _vrow("3", "7", "376")]) == []
 
 
 def test_conquered_and_new_villages_are_ignored_for_penalties():
-    old = _old(("1", "7", 1000), ("2", "7", 500), ("3", "7", 400))
-    rows = [_vrow("1", "7", "500"), _vrow("2", "7", "250"),
+    old = _old(("1", "7", 1000), ("2", "7", 500), ("5", "7", 200), ("3", "7", 400))
+    rows = [_vrow("1", "7", "500"), _vrow("2", "7", "250"), _vrow("5", "7", "100"),
             _vrow("3", "9", "400"),                 # lost to 9: not 7's, and 9 didn't hold it
             _vrow("4", "7", "80")]                  # founded today
     [p] = pipeline.detect_penalties(old, rows)
-    assert p["player_id"] == "7" and p["villages"] == 2 and p["penalty_pct"] == 50.0
+    assert p["player_id"] == "7" and p["villages"] == 3 and p["penalty_pct"] == 50.0
 
 
 def test_mass_penalties_are_distrusted():

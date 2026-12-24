@@ -100,9 +100,9 @@ EVENTS_RETENTION_DAYS    = 30   # village_events_<world>: conquests / destroyed 
 # Ban-penalty detection: a penalty removes the same share of every village's
 # population at once. Building levels are whole numbers, so the shares only
 # roughly agree, and small villages are too coarse to judge.
-PENALTY_MIN_DROP        = 0.05  # median village drop must be at least this
+PENALTY_MIN_DROP        = 0.075  # median village drop must be at least this; Travian's smallest ban is 10%
 PENALTY_TOLERANCE       = 0.03  # every judged village's drop within this of the median
-PENALTY_MIN_VILLAGES    = 2     # judged villages needed (one village can't show uniformity)
+PENALTY_MIN_VILLAGES    = 3     # judged villages needed: two can match by chance (both catapulted at once)
 PENALTY_MIN_VILLAGE_POP = 100   # villages smaller than this yesterday aren't judged
 # More than this share of players flagged at once is a data problem, not bans
 PENALTY_MAX_SHARE           = 0.05

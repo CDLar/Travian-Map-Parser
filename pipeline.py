@@ -300,7 +300,8 @@ def ensure_schema(cur, game_world: str):
 
 
 def ensure_rls_policy(cur, table: str):
-    """Enable RLS (if somehow off) and add the anon read policy — only when missing."""
+    """Enable RLS (if somehow off) and add the public read policy — only when missing.
+    Signed-in extension users query as `authenticated`, so they need it as much as anon."""
     cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
     if cur.fetchone()[0] is None:
         return
@@ -314,9 +315,9 @@ def ensure_rls_policy(cur, table: str):
     )
     if not cur.fetchone():
         cur.execute(sql.SQL(
-            'CREATE POLICY "Allow anon read" ON {} FOR SELECT TO anon USING (true)'
+            'CREATE POLICY "Allow anon read" ON {} FOR SELECT TO anon, authenticated USING (true)'
         ).format(sql.Identifier(table)))
-        log.info(f"  + anon read policy on {table}")
+        log.info(f"  + public read policy on {table}")
 
 
 def _domain_of(code: str) -> str:

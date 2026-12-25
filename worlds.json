@@ -468,15 +468,6 @@
     "start": 1797436800
   },
   {
-    "name": "international35",
-    "url": "https://rog.x3.international.travian.com/map.sql",
-    "label": "International - x3 (RoG)",
-    "speed": 3,
-    "group": "special",
-    "type": "RoG",
-    "start": 1791212400
-  },
-  {
     "name": "international4",
     "url": "https://ts4.x1.international.travian.com/map.sql",
     "label": "International 4",

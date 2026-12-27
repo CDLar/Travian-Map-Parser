@@ -441,15 +441,6 @@
     "start": 1789052400
   },
   {
-    "name": "international3",
-    "url": "https://ts3.x1.international.travian.com/map.sql",
-    "label": "International 3",
-    "speed": 1,
-    "group": "international",
-    "type": "normal",
-    "start": 1780326000
-  },
-  {
     "name": "international30",
     "url": "https://ts30.x3.international.travian.com/map.sql",
     "label": "International 30",

@@ -531,15 +531,6 @@
     "start": 1793264400
   },
   {
-    "name": "si1",
-    "url": "https://united.x1.balkans.travian.com/map.sql",
-    "label": "Travian United",
-    "speed": 1,
-    "group": "local",
-    "type": "LocalServer",
-    "start": 1779865200
-  },
-  {
     "name": "tr30",
     "url": "https://alpler.x3.turkey.travian.com/map.sql",
     "label": "Travian Alpler (TR)",

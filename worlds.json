@@ -333,6 +333,15 @@
     "start": 1797346800
   },
   {
+    "name": "europe24",
+    "url": "https://tlr.x2.europe.travian.com/map.sql",
+    "label": "Travian: Legends Rising (TLR)",
+    "speed": 2,
+    "group": "special",
+    "type": "TLR",
+    "start": 1798556400
+  },
+  {
     "name": "europe25",
     "url": "https://rog.x2.europe.travian.com/map.sql",
     "label": "Europe - x2 (RoG)",

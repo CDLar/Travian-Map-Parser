@@ -243,6 +243,15 @@
     "start": 1795510800
   },
   {
+    "name": "asia5",
+    "url": "https://ts5.x1.asia.travian.com/map.sql",
+    "label": "Asia 5",
+    "speed": 1,
+    "group": "asia",
+    "type": "normal",
+    "start": 1798621200
+  },
+  {
     "name": "asia7",
     "url": "https://ts7.x1.asia.travian.com/map.sql",
     "label": "Asia 7",

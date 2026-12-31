@@ -291,22 +291,44 @@ def test_uniform_drop_is_a_penalty():
         ("7", "Alice", "42", "ALLY")
     assert p["villages"] == 3
     assert (p["old_population"], p["new_population"], p["population_lost"]) == (1800, 1259, 541)
-    assert p["penalty_pct"] == 30.0
+    assert p["penalty_pct"] == 30.1
     assert p["spread_pct"] <= 3.0
 
 
-def test_catapulted_village_is_not_a_penalty():
+def test_uneven_rebuilt_drop_is_a_penalty():
+    # Yukashi-style: a big cut with some villages partly rebuilt the same day
+    old = _old(*[(str(i), "7", 800) for i in range(1, 11)])
+    rows = [_vrow(str(i), "7", pop) for i, pop in
+            zip(range(1, 11), ["440", "480", "500", "520", "540", "460", "700", "490", "510", "530"])]
+    [p] = pipeline.detect_penalties(old, rows)
+    assert p["penalty_pct"] == 35.4
+    assert p["spread_pct"] > 3.0
+
+
+def test_small_ban_mostly_rebuilt_is_a_penalty():
+    # a 10% ban, rebuilt to about 6%, and one village rebuilt past yesterday
+    old = _old(("1", "7", 1000), ("2", "7", 800), ("3", "7", 600), ("4", "7", 500))
+    rows = [_vrow("1", "7", "930"), _vrow("2", "7", "750"), _vrow("3", "7", "560"),
+            _vrow("4", "7", "510")]
+    [p] = pipeline.detect_penalties(old, rows)
+    assert p["penalty_pct"] == 5.2
+
+
+def test_catapulted_villages_are_not_a_penalty():
     # one village hit hard, the rest untouched or growing
     old = _old(("1", "7", 1000), ("2", "7", 500), ("3", "7", 400))
     assert pipeline.detect_penalties(old, [_vrow("1", "7", "600"), _vrow("2", "7", "505"),
                                            _vrow("3", "7", "400")]) == []
-    # every village shrank, but by very different shares
-    assert pipeline.detect_penalties(old, [_vrow("1", "7", "600"), _vrow("2", "7", "450"),
-                                           _vrow("3", "7", "360")]) == []
+    # a bigger op hitting two of five villages hard
+    old = _old(("1", "7", 1000), ("2", "7", 900), ("3", "7", 800), ("4", "7", 700),
+               ("5", "7", 600))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "500"), _vrow("2", "7", "450"),
+                                           _vrow("3", "7", "810"), _vrow("4", "7", "705"),
+                                           _vrow("5", "7", "600")]) == []
 
 
 def test_penalty_needs_three_judged_villages():
-    # a single village can't show uniformity
+    # a single village can't show a pattern
     assert pipeline.detect_penalties(_old(("1", "7", 1000)), [_vrow("1", "7", "500")]) == []
     # two can match by chance, e.g. both catapulted at once
     old = _old(("1", "7", 1000), ("2", "7", 500))
@@ -317,24 +339,20 @@ def test_penalty_needs_three_judged_villages():
                                            _vrow("3", "7", "20")]) == []
 
 
-def test_small_villages_are_not_judged_but_must_still_shrink():
-    old = _old(("1", "7", 1000), ("2", "7", 800), ("4", "7", 500), ("3", "7", 40))
-    # the 40-pop village drops a rounded 25% instead of 10%: ignored for spread
-    [p] = pipeline.detect_penalties(old, [_vrow("1", "7", "900"), _vrow("2", "7", "720"),
-                                          _vrow("4", "7", "450"), _vrow("3", "7", "30")])
-    assert p["penalty_pct"] == 10.0 and p["population_lost"] == 240
-    # ...but if it grew, the player wasn't cut everywhere
-    assert pipeline.detect_penalties(old, [_vrow("1", "7", "900"), _vrow("2", "7", "720"),
-                                           _vrow("4", "7", "450"), _vrow("3", "7", "45")]) == []
-
-
-def test_small_uniform_dip_is_not_a_penalty():
+def test_small_dip_is_not_a_penalty():
     old = _old(("1", "7", 1000), ("2", "7", 500), ("3", "7", 400))
+    # 2% everywhere
     assert pipeline.detect_penalties(old, [_vrow("1", "7", "980"), _vrow("2", "7", "490"),
                                            _vrow("3", "7", "392")]) == []
-    # 6% is too far below Travian's smallest ban (10%) to be one
-    assert pipeline.detect_penalties(old, [_vrow("1", "7", "940"), _vrow("2", "7", "470"),
-                                           _vrow("3", "7", "376")]) == []
+    # 4% in total, under the 5% line
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "960"), _vrow("2", "7", "480"),
+                                           _vrow("3", "7", "384")]) == []
+
+
+def test_normal_growth_is_not_a_penalty():
+    old = _old(("1", "7", 1000), ("2", "7", 500), ("3", "7", 400))
+    assert pipeline.detect_penalties(old, [_vrow("1", "7", "1010"), _vrow("2", "7", "505"),
+                                           _vrow("3", "7", "404")]) == []
 
 
 def test_conquered_and_new_villages_are_ignored_for_penalties():

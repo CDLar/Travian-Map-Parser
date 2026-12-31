@@ -9,8 +9,8 @@ Postgres (Supabase) tables per game world:
     village_inactive_<world>            per-village row carrying its player's inactivity
                                         metrics computed over a rolling window
     village_events_<world>              conquered and destroyed villages (retained N days)
-    player_penalties_<world>            players whose villages all shrank by the same share
-                                        in one day — a ban penalty (kept for the world's life)
+    player_penalties_<world>            players who lost population across most of their
+                                        villages in one day — a ban penalty (kept for the world's life)
 
 Inactivity model (windowed, per player, Natars excluded):
     daily growth   = organic_growth: the change over villages the player held on
@@ -97,12 +97,14 @@ SYNC_RUNS_RETENTION_DAYS = 90
 EVENTS_RETENTION_DAYS    = 30   # village_events_<world>: conquests / destroyed villages
                                 # (player_penalties_<world> is never pruned)
 
-# Ban-penalty detection: a penalty removes the same share of every village's
-# population at once. Building levels are whole numbers, so the shares only
-# roughly agree, and small villages are too coarse to judge.
-PENALTY_MIN_DROP        = 0.075  # median village drop must be at least this; Travian's smallest ban is 10%
-PENALTY_TOLERANCE       = 0.03  # every judged village's drop within this of the median
-PENALTY_MIN_VILLAGES    = 3     # judged villages needed: two can match by chance (both catapulted at once)
+# Ban-penalty detection: a penalty cuts every village at once, but players can
+# rebuild with gold the same day, so a 10% ban may show as only a few percent,
+# unevenly. So judge the account as a whole: a real drop, spread over most
+# villages. Catapults hit a village or two; small villages are too coarse to judge.
+PENALTY_MIN_DROP        = 0.05  # the account's total must drop at least this; Travian's smallest ban is 10%
+PENALTY_VILLAGE_DROP    = 0.05  # a judged village counts as hit when it lost at least this
+PENALTY_MIN_HIT_SHARE   = 0.70  # share of judged villages that must be hit
+PENALTY_MIN_VILLAGES    = 3     # judged villages needed: two can shrink alike by chance (both catapulted at once)
 PENALTY_MIN_VILLAGE_POP = 100   # villages smaller than this yesterday aren't judged
 # More than this share of players flagged at once is a data problem, not bans
 PENALTY_MAX_SHARE           = 0.05
@@ -677,12 +679,14 @@ def detect_village_events(old: dict, rows: list[tuple], inactive_players: set[st
 
 
 def detect_penalties(old: dict, rows: list[tuple]) -> list[dict]:
-    """Pure. Players whose villages all lost about the same share of population
-    since the previous snapshot — the mark of a ban penalty, which cuts every
-    village at once. Only villages held on both days count. Every one must
-    have shrunk; those of at least PENALTY_MIN_VILLAGE_POP must each have lost
-    within PENALTY_TOLERANCE of their median share, which must be at least
-    PENALTY_MIN_DROP. Catapults hit one village at a time, so they don't match."""
+    """Pure. Players who lost population across most of their villages since
+    the previous snapshot — the mark of a ban penalty, which cuts every village
+    at once, even when some is rebuilt the same day. Only villages held on both
+    days count. Their total must have dropped at least PENALTY_MIN_DROP, and at
+    least PENALTY_MIN_HIT_SHARE of those of PENALTY_MIN_VILLAGE_POP or more must
+    each have lost PENALTY_VILLAGE_DROP. Catapults hit a village or two, so they
+    don't match. penalty_pct is the account's measured drop; spread_pct is how far the judged villages' drops stray from
+    their median, for reference."""
     held: dict[str, list[tuple[int, int, tuple]]] = {}
     for r in rows:
         pid = r[6]
@@ -693,26 +697,26 @@ def detect_penalties(old: dict, rows: list[tuple]) -> list[dict]:
 
     found = []
     for pid, villages in held.items():
-        if any(new >= old_pop for old_pop, new, _ in villages):
-            continue
         drops = sorted(1 - new / old_pop for old_pop, new, _ in villages
                        if old_pop >= PENALTY_MIN_VILLAGE_POP)
         if len(drops) < PENALTY_MIN_VILLAGES:
             continue
+        old_total = sum(o for o, _, _ in villages)
+        new_total = sum(n for _, n, _ in villages)
+        total_drop = 1 - new_total / old_total
+        hit = sum(1 for d in drops if d >= PENALTY_VILLAGE_DROP)
+        if total_drop < PENALTY_MIN_DROP or hit < PENALTY_MIN_HIT_SHARE * len(drops):
+            continue
         mid = len(drops) // 2
         median = drops[mid] if len(drops) % 2 else (drops[mid - 1] + drops[mid]) / 2
         spread = max(median - drops[0], drops[-1] - median)
-        if median < PENALTY_MIN_DROP or spread > PENALTY_TOLERANCE:
-            continue
-        old_total = sum(o for o, _, _ in villages)
-        new_total = sum(n for _, n, _ in villages)
         today_row = villages[0][2]
         found.append({"player_id": pid, "player_name": today_row[7],
                       "alliance_id": today_row[8], "alliance_tag": today_row[9],
                       "villages": len(villages),
                       "old_population": old_total, "new_population": new_total,
                       "population_lost": old_total - new_total,
-                      "penalty_pct": round(median * 100, 1),
+                      "penalty_pct": round(total_drop * 100, 1),
                       "spread_pct": round(spread * 100, 1)})
     return found
 
